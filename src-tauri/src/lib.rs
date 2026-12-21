@@ -1,4 +1,5 @@
 pub mod config;
+pub mod scanner;
 
 use std::path::PathBuf;
 use tauri::Manager;
