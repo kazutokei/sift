@@ -204,13 +204,11 @@ pub fn move_file_with_fallback(
 
 /// Moves `sources` into `dest_dir` (flattening nested sources) with collision auto-suffixing.
 /// Moving a file to its own parent folder is treated as a no-op and recorded in `skipped_same_folder`.
-/// All successful moves in the call are pushed as a single batch `UndoEntry`.
-pub fn move_files(
+pub fn move_files_batch(
     sources: &[String],
     dest_dir: &Path,
     root_folder: &str,
-    undo: &mut UndoStack,
-) -> FileOpResult {
+) -> (Vec<UndoItem>, Vec<String>, Vec<FileOpError>) {
     let mut succeeded = Vec::new();
     let mut skipped_same_folder = Vec::new();
     let mut failed = Vec::new();
@@ -266,6 +264,18 @@ pub fn move_files(
         }
     }
 
+    (succeeded, skipped_same_folder, failed)
+}
+
+/// Moves `sources` into `dest_dir` and records a single batch `UndoEntry` in `undo`.
+pub fn move_files(
+    sources: &[String],
+    dest_dir: &Path,
+    root_folder: &str,
+    undo: &mut UndoStack,
+) -> FileOpResult {
+    let (succeeded, skipped_same_folder, failed) = move_files_batch(sources, dest_dir, root_folder);
+
     if !succeeded.is_empty() {
         undo.push(UndoEntry {
             kind: UndoKind::Move,
@@ -306,12 +316,7 @@ fn validate_filename(name: &str) -> Result<String, String> {
 
 /// Renames `src` in place, rejecting invalid names and case-insensitive sibling collisions.
 /// Case-only renames of the same file are allowed when no other sibling collides.
-pub fn rename_file(
-    src: &Path,
-    new_name: &str,
-    root_folder: &str,
-    undo: &mut UndoStack,
-) -> Result<(UndoItem, UndoStatus), String> {
+pub fn rename_file_item(src: &Path, new_name: &str, root_folder: &str) -> Result<UndoItem, String> {
     let trimmed = validate_filename(new_name)?;
 
     if !src.exists() {
@@ -341,11 +346,21 @@ pub fn rename_file(
     let dst = parent.join(&trimmed);
     fs::rename(src, &dst).map_err(|e| format!("Failed to rename file: {e}"))?;
 
-    let item = UndoItem {
+    Ok(UndoItem {
         original_path: src.to_string_lossy().into_owned(),
         current_path: dst.to_string_lossy().into_owned(),
         root_folder: root_folder.to_string(),
-    };
+    })
+}
+
+/// Renames `src` in place and pushes an `UndoKind::Rename` entry onto `undo`.
+pub fn rename_file(
+    src: &Path,
+    new_name: &str,
+    root_folder: &str,
+    undo: &mut UndoStack,
+) -> Result<(UndoItem, UndoStatus), String> {
+    let item = rename_file_item(src, new_name, root_folder)?;
     undo.push(UndoEntry {
         kind: UndoKind::Rename,
         items: vec![item.clone()],
@@ -397,10 +412,8 @@ pub fn trash_files(sources: &[String]) -> TrashResult {
     }
 }
 
-/// Pops the most recent batch `UndoEntry` and restores its items without overwriting
-/// any newly created files at the original paths.
-pub fn undo_last(undo: &mut UndoStack) -> Result<UndoOutcome, String> {
-    let entry = undo.pop().ok_or_else(|| "Nothing to undo.".to_string())?;
+/// Restores all items in `entry` without overwriting newly created files at original paths.
+pub fn restore_undo_entry(entry: UndoEntry) -> (Vec<UndoItem>, Vec<FileOpError>) {
     let mut restored = Vec::new();
     let mut failed = Vec::new();
 
@@ -469,8 +482,18 @@ pub fn undo_last(undo: &mut UndoStack) -> Result<UndoOutcome, String> {
         }
     }
 
+    (restored, failed)
+}
+
+/// Pops the most recent batch `UndoEntry` and restores its items without overwriting
+/// any newly created files at the original paths.
+pub fn undo_last(undo: &mut UndoStack) -> Result<UndoOutcome, String> {
+    let entry = undo.pop().ok_or_else(|| "Nothing to undo.".to_string())?;
+    let kind = entry.kind;
+    let (restored, failed) = restore_undo_entry(entry);
+
     Ok(UndoOutcome {
-        kind: entry.kind,
+        kind,
         restored,
         failed,
         undo_status: undo.status(),
@@ -485,8 +508,7 @@ pub fn open_file(path: &Path) -> Result<(), String> {
 
     #[cfg(windows)]
     {
-        Command::new("cmd")
-            .args(["/C", "start", ""])
+        Command::new("explorer.exe")
             .arg(path)
             .spawn()
             .map_err(|e| format!("Failed to open file: {e}"))?;

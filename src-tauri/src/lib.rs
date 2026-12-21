@@ -10,6 +10,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use tauri::{AppHandle, Emitter, Manager, State};
+use tauri_plugin_opener::OpenerExt;
 
 const PROGRESS_THROTTLE_STEP: u64 = 100;
 
@@ -192,13 +193,29 @@ async fn move_files(
     dest_dir: String,
     root_folder: String,
 ) -> Result<file_ops::FileOpResult, String> {
-    let mut undo = state.lock().unwrap_or_else(|e| e.into_inner());
-    Ok(file_ops::move_files(
-        &sources,
-        std::path::Path::new(&dest_dir),
-        &root_folder,
-        &mut undo,
-    ))
+    let (succeeded, skipped_same_folder, failed) = tauri::async_runtime::spawn_blocking(move || {
+        file_ops::move_files_batch(&sources, std::path::Path::new(&dest_dir), &root_folder)
+    })
+    .await
+    .map_err(|e| format!("Move task failed: {e}"))?;
+
+    let undo_status = {
+        let mut undo = state.lock().unwrap_or_else(|e| e.into_inner());
+        if !succeeded.is_empty() {
+            undo.push(file_ops::UndoEntry {
+                kind: file_ops::UndoKind::Move,
+                items: succeeded.clone(),
+            });
+        }
+        undo.status()
+    };
+
+    Ok(file_ops::FileOpResult {
+        succeeded,
+        skipped_same_folder,
+        failed,
+        undo_status,
+    })
 }
 
 #[tauri::command]
@@ -208,13 +225,22 @@ async fn rename_file(
     new_name: String,
     root_folder: String,
 ) -> Result<(file_ops::UndoItem, file_ops::UndoStatus), String> {
-    let mut undo = state.lock().unwrap_or_else(|e| e.into_inner());
-    file_ops::rename_file(
-        std::path::Path::new(&src),
-        &new_name,
-        &root_folder,
-        &mut undo,
-    )
+    let item = tauri::async_runtime::spawn_blocking(move || {
+        file_ops::rename_file_item(std::path::Path::new(&src), &new_name, &root_folder)
+    })
+    .await
+    .map_err(|e| format!("Rename task failed: {e}"))??;
+
+    let undo_status = {
+        let mut undo = state.lock().unwrap_or_else(|e| e.into_inner());
+        undo.push(file_ops::UndoEntry {
+            kind: file_ops::UndoKind::Rename,
+            items: vec![item.clone()],
+        });
+        undo.status()
+    };
+
+    Ok((item, undo_status))
 }
 
 #[tauri::command]
@@ -228,8 +254,28 @@ async fn trash_files(sources: Vec<String>) -> Result<file_ops::TrashResult, Stri
 async fn undo_last(
     state: State<'_, Mutex<file_ops::UndoStack>>,
 ) -> Result<file_ops::UndoOutcome, String> {
-    let mut undo = state.lock().unwrap_or_else(|e| e.into_inner());
-    file_ops::undo_last(&mut undo)
+    let entry = {
+        let mut undo = state.lock().unwrap_or_else(|e| e.into_inner());
+        undo.pop().ok_or_else(|| "Nothing to undo.".to_string())?
+    };
+    let kind = entry.kind;
+
+    let (restored, failed) =
+        tauri::async_runtime::spawn_blocking(move || file_ops::restore_undo_entry(entry))
+            .await
+            .map_err(|e| format!("Undo task failed: {e}"))?;
+
+    let undo_status = {
+        let undo = state.lock().unwrap_or_else(|e| e.into_inner());
+        undo.status()
+    };
+
+    Ok(file_ops::UndoOutcome {
+        kind,
+        restored,
+        failed,
+        undo_status,
+    })
 }
 
 #[tauri::command]
@@ -239,8 +285,13 @@ fn get_undo_status(state: State<'_, Mutex<file_ops::UndoStack>>) -> file_ops::Un
 }
 
 #[tauri::command]
-fn open_file(path: String) -> Result<(), String> {
-    file_ops::open_file(std::path::Path::new(&path))
+fn open_file(app: AppHandle, path: String) -> Result<(), String> {
+    if !std::path::Path::new(&path).exists() {
+        return Err("File not found.".to_string());
+    }
+    app.opener()
+        .open_path(&path, None::<&str>)
+        .map_err(|e| format!("Failed to open file: {e}"))
 }
 
 #[tauri::command]
