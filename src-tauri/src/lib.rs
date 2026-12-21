@@ -1,7 +1,9 @@
 pub mod config;
 pub mod duplicates;
+pub mod file_ops;
 pub mod preview;
 pub mod scanner;
+pub mod suggestions;
 
 use serde::Serialize;
 use std::path::PathBuf;
@@ -183,10 +185,79 @@ async fn get_zip_preview(path: String) -> Result<preview::ZipPreview, String> {
     .map_err(|e| format!("Preview task failed: {e}"))?
 }
 
+#[tauri::command]
+async fn move_files(
+    state: State<'_, Mutex<file_ops::UndoStack>>,
+    sources: Vec<String>,
+    dest_dir: String,
+    root_folder: String,
+) -> Result<file_ops::FileOpResult, String> {
+    let mut undo = state.lock().unwrap_or_else(|e| e.into_inner());
+    Ok(file_ops::move_files(
+        &sources,
+        std::path::Path::new(&dest_dir),
+        &root_folder,
+        &mut undo,
+    ))
+}
+
+#[tauri::command]
+async fn rename_file(
+    state: State<'_, Mutex<file_ops::UndoStack>>,
+    src: String,
+    new_name: String,
+    root_folder: String,
+) -> Result<(file_ops::UndoItem, file_ops::UndoStatus), String> {
+    let mut undo = state.lock().unwrap_or_else(|e| e.into_inner());
+    file_ops::rename_file(
+        std::path::Path::new(&src),
+        &new_name,
+        &root_folder,
+        &mut undo,
+    )
+}
+
+#[tauri::command]
+async fn trash_files(sources: Vec<String>) -> Result<file_ops::TrashResult, String> {
+    tauri::async_runtime::spawn_blocking(move || file_ops::trash_files(&sources))
+        .await
+        .map_err(|e| format!("Trash task failed: {e}"))
+}
+
+#[tauri::command]
+async fn undo_last(
+    state: State<'_, Mutex<file_ops::UndoStack>>,
+) -> Result<file_ops::UndoOutcome, String> {
+    let mut undo = state.lock().unwrap_or_else(|e| e.into_inner());
+    file_ops::undo_last(&mut undo)
+}
+
+#[tauri::command]
+fn get_undo_status(state: State<'_, Mutex<file_ops::UndoStack>>) -> file_ops::UndoStatus {
+    let undo = state.lock().unwrap_or_else(|e| e.into_inner());
+    undo.status()
+}
+
+#[tauri::command]
+fn open_file(path: String) -> Result<(), String> {
+    file_ops::open_file(std::path::Path::new(&path))
+}
+
+#[tauri::command]
+fn reveal_in_explorer(path: String) -> Result<(), String> {
+    file_ops::reveal_in_explorer(std::path::Path::new(&path))
+}
+
+#[tauri::command]
+fn open_recycle_bin() -> Result<(), String> {
+    file_ops::open_recycle_bin()
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
         .manage(ScanState::default())
+        .manage(Mutex::new(file_ops::UndoStack::default()))
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .invoke_handler(tauri::generate_handler![
@@ -196,7 +267,15 @@ pub fn run() {
             start_scan,
             cancel_scan,
             get_text_preview,
-            get_zip_preview
+            get_zip_preview,
+            move_files,
+            rename_file,
+            trash_files,
+            undo_last,
+            get_undo_status,
+            open_file,
+            reveal_in_explorer,
+            open_recycle_bin
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

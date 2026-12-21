@@ -1,0 +1,749 @@
+use serde::{Deserialize, Serialize};
+use std::fs;
+use std::io::ErrorKind;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum UndoKind {
+    Move,
+    Rename,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UndoItem {
+    pub original_path: String,
+    pub current_path: String,
+    pub root_folder: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UndoEntry {
+    pub kind: UndoKind,
+    pub items: Vec<UndoItem>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UndoStatus {
+    pub count: usize,
+    pub latest_label: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UndoOutcome {
+    pub kind: UndoKind,
+    pub restored: Vec<UndoItem>,
+    pub failed: Vec<FileOpError>,
+    pub undo_status: UndoStatus,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FileOpError {
+    pub path: String,
+    pub message: String,
+    pub not_found: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FileOpResult {
+    pub succeeded: Vec<UndoItem>,
+    pub skipped_same_folder: Vec<String>,
+    pub failed: Vec<FileOpError>,
+    pub undo_status: UndoStatus,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TrashResult {
+    pub trashed: Vec<String>,
+    pub reclaimed_bytes: u64,
+    pub failed: Vec<FileOpError>,
+}
+
+#[derive(Debug, Default)]
+pub struct UndoStack {
+    entries: Vec<UndoEntry>,
+}
+
+impl UndoStack {
+    pub fn push(&mut self, entry: UndoEntry) {
+        self.entries.push(entry);
+    }
+
+    pub fn pop(&mut self) -> Option<UndoEntry> {
+        self.entries.pop()
+    }
+
+    pub fn status(&self) -> UndoStatus {
+        let count = self.entries.len();
+        let latest_label = self.entries.last().map(|entry| {
+            let n = entry.items.len();
+            match entry.kind {
+                UndoKind::Move => {
+                    if n == 1 {
+                        "Undo move (1 file)".to_string()
+                    } else {
+                        format!("Undo move ({n} files)")
+                    }
+                }
+                UndoKind::Rename => {
+                    if n == 1 {
+                        "Undo rename".to_string()
+                    } else {
+                        format!("Undo rename ({n} files)")
+                    }
+                }
+            }
+        });
+        UndoStatus {
+            count,
+            latest_label,
+        }
+    }
+}
+
+fn normalized_path_key(path: &Path) -> String {
+    let raw = fs::canonicalize(path)
+        .unwrap_or_else(|_| path.to_path_buf())
+        .to_string_lossy()
+        .into_owned();
+    let trimmed = raw.trim_end_matches(['\\', '/']);
+    #[cfg(windows)]
+    {
+        trimmed.to_lowercase()
+    }
+    #[cfg(not(windows))]
+    {
+        trimmed.to_string()
+    }
+}
+
+fn same_dir(a: &Path, b: &Path) -> bool {
+    normalized_path_key(a) == normalized_path_key(b)
+}
+
+/// If `target` already exists, appends ` (1)`, ` (2)`, ... before the extension.
+pub fn resolve_collision_path(target: &Path) -> PathBuf {
+    if !target.exists() {
+        return target.to_path_buf();
+    }
+
+    let parent = target.parent();
+    let stem = target
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let ext = target
+        .extension()
+        .map(|e| e.to_string_lossy().into_owned())
+        .filter(|e| !e.is_empty());
+
+    for i in 1usize.. {
+        let file_name = match &ext {
+            Some(ext) => format!("{stem} ({i}).{ext}"),
+            None => format!("{stem} ({i})"),
+        };
+        let candidate = match parent {
+            Some(p) if !p.as_os_str().is_empty() => p.join(&file_name),
+            _ => PathBuf::from(&file_name),
+        };
+        if !candidate.exists() {
+            return candidate;
+        }
+    }
+
+    unreachable!("collision resolution loop exhausted usize")
+}
+
+/// Moves `src` to `dst`. When `force_copy_fallback` is true or `fs::rename` fails
+/// (e.g. cross-drive move), copies `src` -> `dst`, verifies exact byte length, and
+/// removes `src` only after verification succeeds.
+pub fn move_file_with_fallback(
+    src: &Path,
+    dst: &Path,
+    force_copy_fallback: bool,
+) -> Result<(), String> {
+    if !force_copy_fallback && fs::rename(src, dst).is_ok() {
+        return Ok(());
+    }
+
+    let src_len = fs::metadata(src)
+        .map_err(|e| format!("Failed to read source metadata: {e}"))?
+        .len();
+
+    if let Err(e) = fs::copy(src, dst) {
+        let _ = fs::remove_file(dst);
+        return Err(format!("Failed to copy file: {e}"));
+    }
+
+    let dst_len = match fs::metadata(dst) {
+        Ok(meta) => meta.len(),
+        Err(e) => {
+            let _ = fs::remove_file(dst);
+            return Err(format!("Failed to verify copied file: {e}"));
+        }
+    };
+
+    if dst_len != src_len {
+        let _ = fs::remove_file(dst);
+        return Err(format!(
+            "Copy verification failed: expected {src_len} bytes, got {dst_len} bytes"
+        ));
+    }
+
+    fs::remove_file(src).map_err(|e| format!("Copied file, but failed to remove source: {e}"))?;
+    Ok(())
+}
+
+/// Moves `sources` into `dest_dir` (flattening nested sources) with collision auto-suffixing.
+/// Moving a file to its own parent folder is treated as a no-op and recorded in `skipped_same_folder`.
+/// All successful moves in the call are pushed as a single batch `UndoEntry`.
+pub fn move_files(
+    sources: &[String],
+    dest_dir: &Path,
+    root_folder: &str,
+    undo: &mut UndoStack,
+) -> FileOpResult {
+    let mut succeeded = Vec::new();
+    let mut skipped_same_folder = Vec::new();
+    let mut failed = Vec::new();
+
+    for src_str in sources {
+        let src = Path::new(src_str);
+        if !src.exists() {
+            failed.push(FileOpError {
+                path: src_str.clone(),
+                message: "File not found".to_string(),
+                not_found: true,
+            });
+            continue;
+        }
+
+        if !dest_dir.is_dir() {
+            failed.push(FileOpError {
+                path: src_str.clone(),
+                message: format!("Destination is not a folder: {}", dest_dir.display()),
+                not_found: false,
+            });
+            continue;
+        }
+
+        if let Some(parent) = src.parent() {
+            if same_dir(parent, dest_dir) {
+                skipped_same_folder.push(src_str.clone());
+                continue;
+            }
+        }
+
+        let Some(file_name) = src.file_name() else {
+            failed.push(FileOpError {
+                path: src_str.clone(),
+                message: "Invalid source file path".to_string(),
+                not_found: false,
+            });
+            continue;
+        };
+
+        let dst = resolve_collision_path(&dest_dir.join(file_name));
+        match move_file_with_fallback(src, &dst, false) {
+            Ok(()) => succeeded.push(UndoItem {
+                original_path: src_str.clone(),
+                current_path: dst.to_string_lossy().into_owned(),
+                root_folder: root_folder.to_string(),
+            }),
+            Err(message) => failed.push(FileOpError {
+                path: src_str.clone(),
+                message,
+                not_found: !src.exists(),
+            }),
+        }
+    }
+
+    if !succeeded.is_empty() {
+        undo.push(UndoEntry {
+            kind: UndoKind::Move,
+            items: succeeded.clone(),
+        });
+    }
+
+    FileOpResult {
+        succeeded,
+        skipped_same_folder,
+        failed,
+        undo_status: undo.status(),
+    }
+}
+
+fn validate_filename(name: &str) -> Result<String, String> {
+    let trimmed = name.trim();
+    if trimmed.is_empty() {
+        return Err("File name cannot be empty.".to_string());
+    }
+    if trimmed == "." || trimmed == ".." {
+        return Err("Invalid file name.".to_string());
+    }
+    if trimmed.contains('/') || trimmed.contains('\\') {
+        return Err("File name cannot contain path separators (/ or \\).".to_string());
+    }
+    if trimmed
+        .chars()
+        .any(|c| matches!(c, '<' | '>' | ':' | '"' | '|' | '?' | '*'))
+    {
+        return Err("File name contains invalid characters (< > : \" | ? *).".to_string());
+    }
+    if trimmed.chars().any(|c| c.is_control()) {
+        return Err("File name contains invalid control characters.".to_string());
+    }
+    Ok(trimmed.to_string())
+}
+
+/// Renames `src` in place, rejecting invalid names and case-insensitive sibling collisions.
+/// Case-only renames of the same file are allowed when no other sibling collides.
+pub fn rename_file(
+    src: &Path,
+    new_name: &str,
+    root_folder: &str,
+    undo: &mut UndoStack,
+) -> Result<(UndoItem, UndoStatus), String> {
+    let trimmed = validate_filename(new_name)?;
+
+    if !src.exists() {
+        return Err("File not found.".to_string());
+    }
+
+    let parent = src
+        .parent()
+        .ok_or_else(|| "Source file has no parent folder.".to_string())?;
+    let current_name = src
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let trimmed_lower = trimmed.to_lowercase();
+
+    let entries = fs::read_dir(parent).map_err(|e| format!("Failed to read folder: {e}"))?;
+    for entry in entries {
+        let entry = entry.map_err(|e| format!("Failed to inspect folder entry: {e}"))?;
+        let entry_name = entry.file_name().to_string_lossy().into_owned();
+        if entry_name.to_lowercase() == trimmed_lower && entry_name != current_name {
+            return Err(format!(
+                "A file named \"{trimmed}\" already exists in this folder."
+            ));
+        }
+    }
+
+    let dst = parent.join(&trimmed);
+    fs::rename(src, &dst).map_err(|e| format!("Failed to rename file: {e}"))?;
+
+    let item = UndoItem {
+        original_path: src.to_string_lossy().into_owned(),
+        current_path: dst.to_string_lossy().into_owned(),
+        root_folder: root_folder.to_string(),
+    };
+    undo.push(UndoEntry {
+        kind: UndoKind::Rename,
+        items: vec![item.clone()],
+    });
+
+    Ok((item, undo.status()))
+}
+
+/// Sends each file in `sources` to the OS Recycle Bin via the `trash` crate.
+/// Failures on individual files do not abort the rest of the batch.
+pub fn trash_files(sources: &[String]) -> TrashResult {
+    let mut trashed = Vec::new();
+    let mut reclaimed_bytes: u64 = 0;
+    let mut failed = Vec::new();
+
+    for src_str in sources {
+        let path = Path::new(src_str);
+        let size = match fs::metadata(path) {
+            Ok(meta) => meta.len(),
+            Err(e) => {
+                failed.push(FileOpError {
+                    path: src_str.clone(),
+                    message: e.to_string(),
+                    not_found: e.kind() == ErrorKind::NotFound,
+                });
+                continue;
+            }
+        };
+
+        match trash::delete(path) {
+            Ok(()) => {
+                trashed.push(src_str.clone());
+                reclaimed_bytes = reclaimed_bytes.saturating_add(size);
+            }
+            Err(e) => {
+                failed.push(FileOpError {
+                    path: src_str.clone(),
+                    message: e.to_string(),
+                    not_found: !path.exists(),
+                });
+            }
+        }
+    }
+
+    TrashResult {
+        trashed,
+        reclaimed_bytes,
+        failed,
+    }
+}
+
+/// Pops the most recent batch `UndoEntry` and restores its items without overwriting
+/// any newly created files at the original paths.
+pub fn undo_last(undo: &mut UndoStack) -> Result<UndoOutcome, String> {
+    let entry = undo.pop().ok_or_else(|| "Nothing to undo.".to_string())?;
+    let mut restored = Vec::new();
+    let mut failed = Vec::new();
+
+    for item in entry.items {
+        let current = Path::new(&item.current_path);
+        let original = Path::new(&item.original_path);
+
+        if !current.exists() {
+            failed.push(FileOpError {
+                path: item.current_path.clone(),
+                message: "File not found".to_string(),
+                not_found: true,
+            });
+            continue;
+        }
+
+        let is_case_only_rename = entry.kind == UndoKind::Rename
+            && match (current.parent(), original.parent()) {
+                (Some(cp), Some(op)) => same_dir(cp, op),
+                _ => false,
+            }
+            && current
+                .file_name()
+                .zip(original.file_name())
+                .map(|(c, o)| c.to_string_lossy().to_lowercase() == o.to_string_lossy().to_lowercase())
+                .unwrap_or(false);
+
+        let target = if is_case_only_rename {
+            original.to_path_buf()
+        } else {
+            if let Some(parent) = original.parent() {
+                if !parent.as_os_str().is_empty() && !parent.exists() {
+                    if let Err(e) = fs::create_dir_all(parent) {
+                        failed.push(FileOpError {
+                            path: item.current_path.clone(),
+                            message: format!("Failed to recreate original folder: {e}"),
+                            not_found: false,
+                        });
+                        continue;
+                    }
+                }
+            }
+            resolve_collision_path(original)
+        };
+
+        let result = if is_case_only_rename {
+            fs::rename(current, &target).map_err(|e| format!("Failed to undo rename: {e}"))
+        } else {
+            move_file_with_fallback(current, &target, false)
+        };
+
+        match result {
+            Ok(()) => restored.push(UndoItem {
+                original_path: item.current_path,
+                current_path: target.to_string_lossy().into_owned(),
+                root_folder: item.root_folder,
+            }),
+            Err(message) => {
+                let not_found = !current.exists();
+                failed.push(FileOpError {
+                    path: item.current_path,
+                    message,
+                    not_found,
+                });
+            }
+        }
+    }
+
+    Ok(UndoOutcome {
+        kind: entry.kind,
+        restored,
+        failed,
+        undo_status: undo.status(),
+    })
+}
+
+/// Opens `path` with the OS default application.
+pub fn open_file(path: &Path) -> Result<(), String> {
+    if !path.exists() {
+        return Err("File not found.".to_string());
+    }
+
+    #[cfg(windows)]
+    {
+        Command::new("cmd")
+            .args(["/C", "start", ""])
+            .arg(path)
+            .spawn()
+            .map_err(|e| format!("Failed to open file: {e}"))?;
+        Ok(())
+    }
+    #[cfg(target_os = "macos")]
+    {
+        Command::new("open")
+            .arg(path)
+            .spawn()
+            .map_err(|e| format!("Failed to open file: {e}"))?;
+        Ok(())
+    }
+    #[cfg(all(not(windows), not(target_os = "macos")))]
+    {
+        Command::new("xdg-open")
+            .arg(path)
+            .spawn()
+            .map_err(|e| format!("Failed to open file: {e}"))?;
+        Ok(())
+    }
+}
+
+/// Reveals `path` selected in the OS file manager.
+pub fn reveal_in_explorer(path: &Path) -> Result<(), String> {
+    if !path.exists() {
+        return Err("File not found.".to_string());
+    }
+
+    #[cfg(windows)]
+    {
+        Command::new("explorer.exe")
+            .arg(format!("/select,{}", path.display()))
+            .spawn()
+            .map_err(|e| format!("Failed to reveal file in Explorer: {e}"))?;
+        Ok(())
+    }
+    #[cfg(target_os = "macos")]
+    {
+        Command::new("open")
+            .args(["-R"])
+            .arg(path)
+            .spawn()
+            .map_err(|e| format!("Failed to reveal file in Finder: {e}"))?;
+        Ok(())
+    }
+    #[cfg(all(not(windows), not(target_os = "macos")))]
+    {
+        let target = path.parent().unwrap_or(path);
+        Command::new("xdg-open")
+            .arg(target)
+            .spawn()
+            .map_err(|e| format!("Failed to reveal file: {e}"))?;
+        Ok(())
+    }
+}
+
+/// Opens the OS Recycle Bin.
+pub fn open_recycle_bin() -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        Command::new("explorer.exe")
+            .arg("shell:RecycleBinFolder")
+            .spawn()
+            .map_err(|e| format!("Failed to open Recycle Bin: {e}"))?;
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    {
+        Err("Opening the Recycle Bin is only supported on Windows.".to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use tempfile::TempDir;
+
+    #[test]
+    fn resolve_collision_appends_incrementing_suffix() {
+        let dir = TempDir::new().expect("temp dir");
+        let a_png = dir.path().join("a.png");
+        assert_eq!(resolve_collision_path(&a_png), a_png);
+
+        fs::write(&a_png, b"1").expect("write a.png");
+        assert_eq!(resolve_collision_path(&a_png), dir.path().join("a (1).png"));
+
+        fs::write(dir.path().join("a (1).png"), b"2").expect("write a (1).png");
+        assert_eq!(resolve_collision_path(&a_png), dir.path().join("a (2).png"));
+
+        let readme = dir.path().join("README");
+        fs::write(&readme, b"hello").expect("write README");
+        assert_eq!(
+            resolve_collision_path(&readme),
+            dir.path().join("README (1)")
+        );
+    }
+
+    #[test]
+    fn move_to_same_folder_is_noop() {
+        let dir = TempDir::new().expect("temp dir");
+        let file = dir.path().join("a.png");
+        fs::write(&file, b"img").expect("write file");
+
+        let mut undo = UndoStack::default();
+        let src_str = file.to_string_lossy().into_owned();
+        let root_str = dir.path().to_string_lossy().into_owned();
+        let result = move_files(&[src_str.clone()], dir.path(), &root_str, &mut undo);
+
+        assert!(result.succeeded.is_empty());
+        assert!(result.failed.is_empty());
+        assert_eq!(result.skipped_same_folder, vec![src_str]);
+        assert!(!dir.path().join("a (1).png").exists());
+        assert!(file.exists());
+        assert_eq!(undo.status().count, 0);
+        assert_eq!(result.undo_status.count, 0);
+    }
+
+    #[test]
+    fn bulk_move_creates_single_batch_undo_entry() {
+        let src_dir = TempDir::new().expect("src dir");
+        let dst_dir = TempDir::new().expect("dst dir");
+        let mut sources = Vec::new();
+
+        for i in 1..=3 {
+            let p = src_dir.path().join(format!("file{i}.txt"));
+            fs::write(&p, format!("content {i}")).expect("write file");
+            sources.push(p.to_string_lossy().into_owned());
+        }
+
+        let mut undo = UndoStack::default();
+        let root = src_dir.path().to_string_lossy().into_owned();
+        let res = move_files(&sources, dst_dir.path(), &root, &mut undo);
+
+        assert_eq!(res.succeeded.len(), 3);
+        assert!(res.failed.is_empty());
+        assert_eq!(res.undo_status.count, 1);
+        assert_eq!(
+            res.undo_status.latest_label.as_deref(),
+            Some("Undo move (3 files)")
+        );
+
+        let outcome = undo_last(&mut undo).expect("undo last");
+        assert_eq!(outcome.kind, UndoKind::Move);
+        assert_eq!(outcome.restored.len(), 3);
+        assert!(outcome.failed.is_empty());
+        assert_eq!(outcome.undo_status.count, 0);
+
+        for i in 1..=3 {
+            assert!(src_dir.path().join(format!("file{i}.txt")).exists());
+            assert!(!dst_dir.path().join(format!("file{i}.txt")).exists());
+        }
+    }
+
+    #[test]
+    fn undo_protects_against_collision_at_original_path() {
+        let src_dir = TempDir::new().expect("src dir");
+        let dst_dir = TempDir::new().expect("dst dir");
+        let original = src_dir.path().join("a.txt");
+        fs::write(&original, b"moved-content").expect("write original");
+
+        let mut undo = UndoStack::default();
+        let root = src_dir.path().to_string_lossy().into_owned();
+        let res = move_files(
+            &[original.to_string_lossy().into_owned()],
+            dst_dir.path(),
+            &root,
+            &mut undo,
+        );
+        assert_eq!(res.succeeded.len(), 1);
+        assert_eq!(undo.status().count, 1);
+
+        // Create a new file at the original path before undoing.
+        fs::write(&original, b"new-content").expect("write colliding file");
+
+        let outcome = undo_last(&mut undo).expect("undo last");
+        assert_eq!(outcome.restored.len(), 1);
+        assert!(outcome.failed.is_empty());
+
+        let suffix_path = src_dir.path().join("a (1).txt");
+        assert_eq!(fs::read(&original).expect("read original"), b"new-content");
+        assert_eq!(
+            fs::read(&suffix_path).expect("read restored"),
+            b"moved-content"
+        );
+        assert!(!dst_dir.path().join("a.txt").exists());
+    }
+
+    #[test]
+    fn rename_rejects_case_insensitive_collision() {
+        let dir = TempDir::new().expect("temp dir");
+        let existing = dir.path().join("Photo.png");
+        let other = dir.path().join("other.png");
+        fs::write(&existing, b"existing").expect("write existing");
+        fs::write(&other, b"other").expect("write other");
+
+        let mut undo = UndoStack::default();
+        let root = dir.path().to_string_lossy().into_owned();
+        let err = rename_file(&other, "photo.png", &root, &mut undo);
+        assert!(err.is_err());
+        assert_eq!(undo.status().count, 0);
+        assert!(other.exists());
+
+        // Case-only rename of the same file succeeds when no other file collides.
+        let single_dir = TempDir::new().expect("single dir");
+        let lower = single_dir.path().join("photo.png");
+        fs::write(&lower, b"self").expect("write lower");
+        let single_root = single_dir.path().to_string_lossy().into_owned();
+        let (item, status) =
+            rename_file(&lower, "Photo.png", &single_root, &mut undo).expect("case-only rename");
+        assert_eq!(status.count, 1);
+        assert_eq!(status.latest_label.as_deref(), Some("Undo rename"));
+        assert!(Path::new(&item.current_path).ends_with("Photo.png"));
+        assert_eq!(
+            fs::read(single_dir.path().join("Photo.png")).expect("read renamed"),
+            b"self"
+        );
+    }
+
+    #[test]
+    fn copy_verify_remove_fallback_preserves_content() {
+        let src_dir = TempDir::new().expect("src dir");
+        let dst_dir = TempDir::new().expect("dst dir");
+        let src = src_dir.path().join("payload.bin");
+        let dst = dst_dir.path().join("payload.bin");
+        let payload: Vec<u8> = (0..10_000).map(|i| (i % 251) as u8).collect();
+        fs::write(&src, &payload).expect("write payload");
+
+        move_file_with_fallback(&src, &dst, true).expect("fallback move");
+
+        assert!(!src.exists());
+        assert!(dst.exists());
+        assert_eq!(fs::read(&dst).expect("read dst"), payload);
+    }
+
+    #[test]
+    fn missing_source_reports_not_found_error() {
+        let dir = TempDir::new().expect("temp dir");
+        let dst_dir = TempDir::new().expect("dst dir");
+        let missing = dir.path().join("does_not_exist.txt");
+        let missing_str = missing.to_string_lossy().into_owned();
+        let root = dir.path().to_string_lossy().into_owned();
+
+        let mut undo = UndoStack::default();
+        let move_res = move_files(&[missing_str.clone()], dst_dir.path(), &root, &mut undo);
+        assert!(move_res.succeeded.is_empty());
+        assert_eq!(move_res.failed.len(), 1);
+        assert!(move_res.failed[0].not_found);
+        assert_eq!(move_res.failed[0].path, missing_str);
+        assert_eq!(undo.status().count, 0);
+
+        let trash_res = trash_files(&[missing_str.clone()]);
+        assert!(trash_res.trashed.is_empty());
+        assert_eq!(trash_res.reclaimed_bytes, 0);
+        assert_eq!(trash_res.failed.len(), 1);
+        assert!(trash_res.failed[0].not_found);
+        assert_eq!(trash_res.failed[0].path, missing_str);
+    }
+}
