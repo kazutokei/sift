@@ -107,6 +107,39 @@ describe('useSiftStore', () => {
     expect(result.current.activity).toEqual([notice]);
   });
 
+  it('auto-dismisses success toasts quickly while keeping them in activity', async () => {
+    const { result } = renderHook(() => useSiftStore());
+    await waitFor(() => expect(result.current.configLoaded).toBe(true));
+
+    vi.useFakeTimers();
+    try {
+      vi.mocked(tauri.trashFiles).mockResolvedValue({
+        trashed: ['D:/Demo/a.png'],
+        reclaimedBytes: 100,
+        failed: [],
+      });
+      await act(async () => {
+        await result.current.trashFiles(['D:/Demo/a.png']);
+      });
+
+      expect(result.current.toasts).toHaveLength(1);
+      const notice = result.current.toasts[0];
+
+      act(() => {
+        vi.advanceTimersByTime(2199);
+      });
+      expect(result.current.toasts).toHaveLength(1);
+
+      act(() => {
+        vi.advanceTimersByTime(1);
+      });
+      expect(result.current.toasts).toHaveLength(0);
+      expect(result.current.activity).toEqual([notice]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('keep_marks_are_scoped_per_folder_while_reclaimed_is_global', async () => {
     const folderA = 'C:\\FolderA';
     const folderB = 'C:\\FolderB';

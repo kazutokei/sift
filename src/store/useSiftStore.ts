@@ -203,6 +203,7 @@ export function useSiftStore() {
 
   const scanRequestIdRef = useRef(0);
   const toastCounterRef = useRef(0);
+  const toastTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
 
   const pushNavHistory = useCallback(() => {
     const snapshot: NavSnapshot = {
@@ -246,19 +247,50 @@ export function useSiftStore() {
     [pushNavHistory],
   );
 
+  const dismissToast = useCallback((id: string) => {
+    const timer = toastTimersRef.current.get(id);
+    if (timer !== undefined) {
+      clearTimeout(timer);
+      toastTimersRef.current.delete(id);
+    }
+    setToasts((prev) => prev.filter((t) => t.id !== id));
+  }, []);
+
   const pushToast = useCallback(
     (message: string, variant: ToastItem['variant'] = 'info') => {
       toastCounterRef.current += 1;
       const id = `toast-${toastCounterRef.current}-${Date.now()}`;
       setActivity((prev) => [{ id, message, variant }, ...prev.slice(0, 49)]);
-      setToasts((prev) => [...prev.slice(-4), { id, message, variant }]);
+      setToasts((prev) => {
+        const next = [...prev.slice(-1), { id, message, variant }];
+        for (const dropped of prev.slice(0, Math.max(0, prev.length - 1))) {
+          const timer = toastTimersRef.current.get(dropped.id);
+          if (timer !== undefined) {
+            clearTimeout(timer);
+            toastTimersRef.current.delete(dropped.id);
+          }
+        }
+        return next;
+      });
+      const durationMs = variant === 'error' ? 6000 : variant === 'warning' ? 3500 : 2200;
+      const timer = setTimeout(() => {
+        toastTimersRef.current.delete(id);
+        setToasts((prev) => prev.filter((t) => t.id !== id));
+      }, durationMs);
+      toastTimersRef.current.set(id, timer);
       return id;
     },
     [],
   );
 
-  const dismissToast = useCallback((id: string) => {
-    setToasts((prev) => prev.filter((t) => t.id !== id));
+  useEffect(() => {
+    const timers = toastTimersRef.current;
+    return () => {
+      for (const timer of timers.values()) {
+        clearTimeout(timer);
+      }
+      timers.clear();
+    };
   }, []);
 
   // Load initial config, default folders, undo status, and subscribe to scan progress.

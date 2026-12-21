@@ -274,7 +274,7 @@ function App() {
       {store.toasts.length > 0 && (
         <div
           aria-live="polite"
-          className="fixed bottom-4 right-4 z-50 flex w-full max-w-sm flex-col gap-2"
+          className="pointer-events-none fixed bottom-4 left-1/2 z-50 flex w-fit max-w-lg -translate-x-1/2 flex-col items-center gap-2 px-4"
         >
           {store.toasts.map((toast) => {
             const isTrashToast = toast.message.toLowerCase().includes('recycle bin');
@@ -290,26 +290,24 @@ function App() {
             return (
               <div
                 key={toast.id}
-                className={`flex items-center justify-between gap-3 rounded-xl border px-3.5 py-2.5 text-xs shadow-2xl shadow-black/70 ${toneClass}`}
+                className={`pointer-events-auto flex items-center gap-3 rounded-xl border px-3.5 py-2 text-xs shadow-2xl shadow-black/70 ${toneClass}`}
               >
-                <div className="flex min-w-0 flex-1 flex-col gap-1">
-                  <span>{toast.message}</span>
-                  {isTrashToast && (
-                    <button
-                      type="button"
-                      onClick={handleOpenRecycleBin}
-                      className="flex w-fit items-center gap-1 font-medium text-[#e5a93c] hover:underline"
-                    >
-                      <Trash2 className="h-3 w-3" strokeWidth={1.5} />
-                      Open Recycle Bin
-                    </button>
-                  )}
-                </div>
+                <span className="min-w-0 flex-1">{toast.message}</span>
+                {isTrashToast && (
+                  <button
+                    type="button"
+                    onClick={handleOpenRecycleBin}
+                    className="flex shrink-0 items-center gap-1 font-medium text-[#e5a93c] hover:underline"
+                  >
+                    <Trash2 className="h-3 w-3" strokeWidth={1.5} />
+                    Recycle Bin
+                  </button>
+                )}
                 <button
                   type="button"
                   aria-label="Dismiss notification"
                   onClick={() => store.dismissToast(toast.id)}
-                  className="rounded p-0.5 text-[#85858b] hover:bg-[#232325] hover:text-[#ededed]"
+                  className="shrink-0 rounded p-0.5 text-[#85858b] hover:bg-[#232325] hover:text-[#ededed]"
                 >
                   <X className="h-3.5 w-3.5" strokeWidth={1.5} />
                 </button>
