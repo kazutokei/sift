@@ -42,25 +42,53 @@ export function getParentDir(path: string): string {
   return cleaned.slice(0, idx);
 }
 
+export function getRelativeSubfolder(filePath: string, rootPath: string): string | null {
+  const parent = getParentDir(filePath);
+  const normParent = normalizeFolderKey(parent);
+  const normRoot = normalizeFolderKey(rootPath);
+  if (normParent === normRoot) return null;
+  if (normParent.startsWith(normRoot)) {
+    const trimmed = parent.slice(rootPath.replace(/[\\/]+$/, '').length).replace(/^[\\/]+/, '');
+    return trimmed || null;
+  }
+  return parent;
+}
+
 export function normalizeFolderKey(path: string): string {
   return path.replace(/[\\/]+$/, '').toLowerCase();
+}
+
+export const IMAGE_EXTENSIONS = new Set([
+  'png',
+  'jpg',
+  'jpeg',
+  'webp',
+  'gif',
+  'bmp',
+  'ico',
+  'svg',
+  'avif',
+]);
+
+export function isImageExtension(ext: string): boolean {
+  return IMAGE_EXTENSIONS.has(ext.toLowerCase());
 }
 
 export const CATEGORY_LABELS: Record<FileCategory, string> = {
   installers: 'Installers',
   archives: 'Archives',
-  mediaAssets: 'Media & Assets',
+  mediaAssets: 'Media & assets',
   documents: 'Documents',
   other: 'Other',
 };
 
 export const BUCKET_LABELS: Record<BucketFilter, string> = {
-  all: 'All Files',
-  duplicates: 'Exact Duplicates',
+  all: 'All files',
+  duplicates: 'Exact duplicates',
   installers: 'Installers',
   archives: 'Archives',
-  large: 'Large Files',
-  mediaAssets: 'Media & Assets',
+  large: 'Large files',
+  mediaAssets: 'Media & assets',
   documents: 'Documents',
   other: 'Other',
 };

@@ -1,5 +1,5 @@
 import { useEffect } from 'react';
-import { FolderOpen, Layers, Loader2, Trash2, X } from 'lucide-react';
+import { FolderOpen, Loader2, Trash2, X } from 'lucide-react';
 import { QuickSweep } from './components/QuickSweep';
 import { RapidTriage } from './components/RapidTriage';
 import { TopBar } from './components/TopBar';
@@ -11,7 +11,7 @@ import { useSiftStore } from './store/useSiftStore';
 function App() {
   const store = useSiftStore();
 
-  // Global Ctrl+Z Undo (suppressed while typing in inputs).
+  // Global Ctrl+Z Undo and Alt+Left Back shortcuts (suppressed while typing in inputs).
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.defaultPrevented) return;
@@ -22,10 +22,14 @@ function App() {
           void store.undoLast();
         }
       }
+      if (event.altKey && !event.ctrlKey && !event.metaKey && event.key === 'ArrowLeft') {
+        event.preventDefault();
+        void store.goBack();
+      }
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [store.undoLast]);
+  }, [store.undoLast, store.goBack]);
 
   const handlePickFolder = async () => {
     const picked = await store.pickFolder('Choose a folder to clean');
@@ -39,6 +43,24 @@ function App() {
     if (picked) {
       await store.addPinnedDestination(picked);
     }
+  };
+
+  const handleOpenFile = (path: string) => {
+    void tauri.openFile(path).catch((err: unknown) => {
+      console.error('Failed to open file:', err);
+    });
+  };
+
+  const handleRevealFile = (path: string) => {
+    void tauri.revealInExplorer(path).catch((err: unknown) => {
+      console.error('Failed to reveal file:', err);
+    });
+  };
+
+  const handleOpenRecycleBin = () => {
+    void tauri.openRecycleBin().catch((err: unknown) => {
+      console.error('Failed to open Recycle Bin:', err);
+    });
   };
 
   const handleViewModeChange = (mode: 'quickSweep' | 'rapidTriage') => {
@@ -63,7 +85,7 @@ function App() {
   const showEmptyState = !store.activeFolder && !store.scanResult && !store.isScanning;
 
   return (
-    <div className="flex h-screen flex-col overflow-hidden bg-zinc-950 text-zinc-100">
+    <div className="flex h-screen flex-col overflow-hidden bg-[#141415] text-[#ededed]">
       <TopBar
         activeFolder={store.activeFolder}
         defaultFolders={store.defaultFolders}
@@ -73,6 +95,8 @@ function App() {
         reclaimedBytes={store.reclaimedBytes}
         undoStatus={store.undoStatus}
         isScanning={store.isScanning}
+        canGoBack={store.canGoBack}
+        onGoBack={() => void store.goBack()}
         onOpenFolder={(path) => void store.openFolder(path)}
         onPickFolder={() => void handlePickFolder()}
         onRescan={() => void store.rescan()}
@@ -84,37 +108,44 @@ function App() {
       <main className="flex min-h-0 flex-1 flex-col overflow-hidden">
         {showEmptyState ? (
           <div className="flex flex-1 flex-col items-center justify-center p-8">
-            <div className="flex w-full max-w-lg flex-col items-center rounded-2xl border border-zinc-800/90 bg-zinc-900/50 p-10 text-center shadow-2xl shadow-black/50">
-              <div className="mb-5 flex h-14 w-14 items-center justify-center rounded-2xl bg-indigo-500/15 text-indigo-400">
-                <Layers className="h-7 w-7" />
+            <div className="flex w-full max-w-md flex-col items-center rounded-2xl border border-white/[0.08] bg-[#19191b] p-8 text-center">
+              <div className="mb-5 flex h-12 w-12 items-center justify-center rounded-xl border border-white/[0.08] bg-[#141415] text-[#ededed]">
+                <svg width="20" height="20" viewBox="0 0 16 16" fill="none">
+                  <path
+                    d="M2 3.5H14M4 8H12M6.5 12.5H9.5"
+                    stroke="currentColor"
+                    strokeWidth="1.5"
+                    strokeLinecap="round"
+                  />
+                </svg>
               </div>
-              <h1 className="text-xl font-semibold tracking-tight text-zinc-100">
-                Clean a folder in minutes
+              <h1 className="text-xl font-medium tracking-[-0.01em] text-[#ededed]">
+                Inspect and sort a local folder
               </h1>
-              <p className="mt-2 max-w-sm text-sm text-zinc-400">
-                Sift scans locally with zero uploads, sends deletions to the Recycle Bin, and lets
-                you triage with keyboard shortcuts.
+              <p className="mt-2 max-w-sm text-sm text-[#a1a1a6]">
+                Preview files without leaving the list, move them with hotkeys, and send junk to
+                the Recycle Bin. Nothing leaves your PC.
               </p>
 
               <button
                 type="button"
                 onClick={() => void handlePickFolder()}
-                className="mt-6 flex items-center gap-2 rounded-xl bg-indigo-600 px-5 py-2.5 text-sm font-medium text-white transition-colors hover:bg-indigo-500"
+                className="btn-primary mt-6 flex h-10 items-center gap-2 rounded-lg px-5 text-sm font-medium"
               >
-                <FolderOpen className="h-4 w-4" />
-                Choose Folder
+                <FolderOpen className="h-4 w-4" strokeWidth={1.5} />
+                Choose folder
               </button>
 
               {quickFolders.length > 0 && (
-                <div className="mt-6 w-full border-t border-zinc-800 pt-5">
-                  <div className="mb-2.5 text-xs font-medium text-zinc-500">Quick picks</div>
+                <div className="mt-6 w-full border-t border-white/[0.08] pt-5">
+                  <div className="mb-2.5 text-xs text-[#85858b]">Quick picks</div>
                   <div className="flex flex-wrap items-center justify-center gap-2">
                     {quickFolders.map((item) => (
                       <button
                         key={item.path}
                         type="button"
                         onClick={() => void store.openFolder(item.path)}
-                        className="rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-1.5 text-xs font-medium text-zinc-200 transition-colors hover:border-zinc-700 hover:bg-zinc-800"
+                        className="rounded-lg border border-white/[0.08] bg-[#141415] px-3 py-1.5 text-xs font-medium text-[#ededed] transition-colors duration-150 hover:border-white/[0.16] hover:bg-[#232325]"
                       >
                         {item.label}
                       </button>
@@ -124,20 +155,22 @@ function App() {
               )}
 
               {store.config.recentFolders.length > 0 && (
-                <div className="mt-5 w-full border-t border-zinc-800 pt-4 text-left">
-                  <div className="mb-2 text-xs font-medium text-zinc-500">Recent folders</div>
+                <div className="mt-5 w-full border-t border-white/[0.08] pt-4 text-left">
+                  <div className="mb-2 text-xs text-[#85858b]">Recent folders</div>
                   <div className="space-y-1">
                     {store.config.recentFolders.slice(0, 4).map((folder) => (
                       <button
                         key={folder}
                         type="button"
                         onClick={() => void store.openFolder(folder)}
-                        className="flex w-full items-center justify-between gap-3 rounded-lg px-2.5 py-1.5 text-left text-xs hover:bg-zinc-800/80"
+                        className="flex w-full items-center justify-between gap-3 rounded-lg px-2.5 py-1.5 text-left text-xs transition-colors duration-150 hover:bg-[#232325]"
                       >
-                        <span className="truncate font-medium text-zinc-200">
+                        <span className="truncate font-medium text-[#ededed]">
                           {getFolderName(folder)}
                         </span>
-                        <span className="truncate text-[11px] text-zinc-500">{folder}</span>
+                        <span className="font-mono-num truncate text-[11px] text-[#85858b]">
+                          {folder}
+                        </span>
                       </button>
                     ))}
                   </div>
@@ -147,16 +180,16 @@ function App() {
           </div>
         ) : store.isScanning && !store.scanResult ? (
           <div className="flex flex-1 flex-col items-center justify-center gap-3 p-8 text-center">
-            <Loader2 className="h-7 w-7 animate-spin text-indigo-400" />
-            <div className="text-sm font-medium text-zinc-200">
+            <Loader2 className="h-6 w-6 animate-spin text-[#e5a93c]" />
+            <div className="text-sm font-medium text-[#ededed]">
               {store.scanProgress?.stage === 'sizing' ||
               store.scanProgress?.stage === 'partial_hash' ||
               store.scanProgress?.stage === 'full_hash'
-                ? 'Checking duplicates...'
-                : 'Scanning folder...'}
+                ? 'Checking duplicates'
+                : 'Scanning folder'}
             </div>
             {store.scanProgress && store.scanProgress.current > 0 && (
-              <div className="text-xs text-zinc-500 tabular-nums">
+              <div className="font-mono-num text-xs text-[#85858b]">
                 {store.scanProgress.total > 0
                   ? `${store.scanProgress.current} / ${store.scanProgress.total}`
                   : `${store.scanProgress.current} files found`}
@@ -165,7 +198,7 @@ function App() {
             <button
               type="button"
               onClick={() => void store.cancelScan()}
-              className="mt-1 rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-1.5 text-xs font-medium text-zinc-300 hover:bg-zinc-800"
+              className="mt-1 rounded-lg border border-white/[0.08] bg-[#19191b] px-3 py-1.5 text-xs font-medium text-[#a1a1a6] hover:bg-[#232325] hover:text-[#ededed]"
             >
               Cancel
             </button>
@@ -175,7 +208,6 @@ function App() {
             files={store.scanResult?.files ?? []}
             queue={store.triageQueue}
             currentIndex={store.triageIndex}
-            keptPaths={store.keptPaths}
             pinnedDestinations={store.config.pinnedDestinations}
             onKeep={(path) => store.keepFiles([path])}
             onSkip={(path) => store.skipCurrent(path)}
@@ -187,8 +219,8 @@ function App() {
             onAddDestination={() => void handleAddDestination()}
             onRemoveDestination={(id) => void store.removePinnedDestination(id)}
             onReorderDestinations={(ordered) => void store.reorderPinnedDestinations(ordered)}
-            onOpenFile={(path) => void tauri.openFile(path)}
-            onRevealFile={(path) => void tauri.revealInExplorer(path)}
+            onOpenFile={handleOpenFile}
+            onRevealFile={handleRevealFile}
             onBackToSweep={() => store.setViewMode('quickSweep')}
           />
         ) : (
@@ -200,13 +232,13 @@ function App() {
             isScanning={store.isScanning}
             scanProgress={store.scanProgress}
             onCancelScan={() => void store.cancelScan()}
-            onMoveSelected={(paths, destDir) => void store.moveFiles(paths, destDir)}
-            onTrashSelected={(paths) => void store.trashFiles(paths)}
+            onMoveSelected={(paths, destDir) => store.moveFiles(paths, destDir)}
+            onTrashSelected={(paths) => store.trashFiles(paths)}
             onTriageSelected={(paths) => store.startTriageWith(paths)}
-            onOpenFile={(path) => void tauri.openFile(path)}
-            onRevealFile={(path) => void tauri.revealInExplorer(path)}
+            onOpenFile={handleOpenFile}
+            onRevealFile={handleRevealFile}
             pinnedDestinations={store.config.pinnedDestinations}
-            onPickMoveDestination={() => store.pickFolder('Move selected files to...')}
+            onPickMoveDestination={() => store.pickFolder('Move selected files to')}
           />
         )}
       </main>
@@ -221,12 +253,12 @@ function App() {
             const isTrashToast = toast.message.toLowerCase().includes('recycle bin');
             const toneClass =
               toast.variant === 'error'
-                ? 'border-rose-500/40 bg-zinc-900 text-rose-200'
+                ? 'border-[#e5484d]/35 bg-[#19191b] text-[#ededed]'
                 : toast.variant === 'warning'
-                  ? 'border-amber-500/40 bg-zinc-900 text-amber-200'
+                  ? 'border-[#e5a93c]/35 bg-[#19191b] text-[#ededed]'
                   : toast.variant === 'success'
-                    ? 'border-emerald-500/40 bg-zinc-900 text-zinc-100'
-                    : 'border-zinc-700 bg-zinc-900 text-zinc-200';
+                    ? 'border-[#4cc38a]/30 bg-[#19191b] text-[#ededed]'
+                    : 'border-white/[0.10] bg-[#19191b] text-[#ededed]';
 
             return (
               <div
@@ -238,10 +270,10 @@ function App() {
                   {isTrashToast && (
                     <button
                       type="button"
-                      onClick={() => void tauri.openRecycleBin()}
-                      className="flex w-fit items-center gap-1 font-medium text-indigo-400 hover:text-indigo-300"
+                      onClick={handleOpenRecycleBin}
+                      className="flex w-fit items-center gap-1 font-medium text-[#e5a93c] hover:underline"
                     >
-                      <Trash2 className="h-3 w-3" />
+                      <Trash2 className="h-3 w-3" strokeWidth={1.5} />
                       Open Recycle Bin
                     </button>
                   )}
@@ -250,9 +282,9 @@ function App() {
                   type="button"
                   aria-label="Dismiss notification"
                   onClick={() => store.dismissToast(toast.id)}
-                  className="shrink-0 rounded p-0.5 text-zinc-500 hover:bg-zinc-800 hover:text-zinc-200"
+                  className="rounded p-0.5 text-[#85858b] hover:bg-[#232325] hover:text-[#ededed]"
                 >
-                  <X className="h-3.5 w-3.5" />
+                  <X className="h-3.5 w-3.5" strokeWidth={1.5} />
                 </button>
               </div>
             );

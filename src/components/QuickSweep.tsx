@@ -1,10 +1,12 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import {
   Archive,
+  Check,
   CheckCircle2,
   Copy,
   ExternalLink,
+  Eye,
   File,
   FileText,
   FolderInput,
@@ -17,13 +19,16 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
+import { isEditableTarget } from '../hooks/useTriageShortcuts';
 import {
   BUCKET_LABELS,
   CATEGORY_LABELS,
   formatBytes,
   formatDate,
-  getParentDir,
+  getRelativeSubfolder,
+  isImageExtension,
 } from '../lib/format';
+import { toAssetUrl } from '../lib/tauri';
 import type {
   BucketFilter,
   FileCategory,
@@ -34,6 +39,7 @@ import type {
   SortKey,
 } from '../types/sift';
 import { DuplicateGroups } from './DuplicateGroups';
+import { isMediaExtension, PreviewCanvas } from './PreviewCanvas';
 
 interface QuickSweepProps {
   scanResult: ScanResult | null;
@@ -43,8 +49,8 @@ interface QuickSweepProps {
   isScanning: boolean;
   scanProgress: ScanProgress | null;
   onCancelScan: () => void;
-  onMoveSelected: (paths: string[], destDir: string) => void;
-  onTrashSelected: (paths: string[]) => void;
+  onMoveSelected: (paths: string[], destDir: string) => Promise<unknown> | void;
+  onTrashSelected: (paths: string[]) => Promise<unknown> | void;
   onTriageSelected: (paths: string[]) => void;
   onOpenFile: (path: string) => void;
   onRevealFile: (path: string) => void;
@@ -108,6 +114,12 @@ function getBucketCountAndBytes(
   };
 }
 
+function waitForMediaUnmount(): Promise<void> {
+  return new Promise((resolve) => {
+    setTimeout(resolve, 0);
+  });
+}
+
 export function QuickSweep({
   scanResult,
   activeBucket,
@@ -127,16 +139,30 @@ export function QuickSweep({
   const [sortKey, setSortKey] = useState<SortKey>('newest');
   const [selectedPaths, setSelectedPaths] = useState<Set<string>>(new Set());
   const [anchorIndex, setAnchorIndex] = useState<number | null>(null);
+  const [previewedPath, setPreviewedPath] = useState<string | null>(null);
+  const [hoverPreview, setHoverPreview] = useState(true);
+  const [releasingMedia, setReleasingMedia] = useState(false);
   const [moveMenuOpen, setMoveMenuOpen] = useState(false);
 
   const scrollContainerRef = useRef<HTMLDivElement>(null);
   const moveMenuRef = useRef<HTMLDivElement>(null);
+  const hoverTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  // Drop selections for files that disappeared after move/trash/rescan.
+  const clearHoverTimer = useCallback(() => {
+    if (hoverTimerRef.current !== null) {
+      clearTimeout(hoverTimerRef.current);
+      hoverTimerRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => clearHoverTimer, [clearHoverTimer]);
+
+  // Drop selections/preview for files that disappeared after move/trash/rescan.
   useEffect(() => {
     if (!scanResult) {
       setSelectedPaths(new Set());
       setAnchorIndex(null);
+      setPreviewedPath(null);
       return;
     }
     const valid = new Set(scanResult.files.map((f) => f.path));
@@ -150,6 +176,7 @@ export function QuickSweep({
       }
       return changed ? next : prev;
     });
+    setPreviewedPath((prev) => (prev && valid.has(prev) ? prev : null));
   }, [scanResult]);
 
   useEffect(() => {
@@ -163,6 +190,14 @@ export function QuickSweep({
     return () => document.removeEventListener('mousedown', handleOutside);
   }, [moveMenuOpen]);
 
+  const fileMap = useMemo(() => {
+    const map = new Map<string, ScannedFile>();
+    if (scanResult) {
+      for (const f of scanResult.files) map.set(f.path, f);
+    }
+    return map;
+  }, [scanResult]);
+
   const filteredFiles = useMemo(() => {
     if (!scanResult || activeBucket === 'duplicates') return [];
     const base =
@@ -174,19 +209,69 @@ export function QuickSweep({
     return sortFiles(base, sortKey);
   }, [scanResult, activeBucket, sortKey]);
 
+  const activePreviewFile = useMemo(() => {
+    if (previewedPath && fileMap.has(previewedPath)) {
+      return fileMap.get(previewedPath) ?? null;
+    }
+    if (activeBucket === 'duplicates' && scanResult?.duplicates[0]?.files[0]) {
+      return scanResult.duplicates[0].files[0];
+    }
+    return filteredFiles[0] ?? null;
+  }, [previewedPath, fileMap, activeBucket, scanResult, filteredFiles]);
+
   const rowVirtualizer = useVirtualizer({
     count: filteredFiles.length,
     getScrollElement: () => scrollContainerRef.current,
     estimateSize: () => 52,
     overscan: 10,
-    initialRect: { width: 1024, height: 800 },
+    initialRect: { width: 800, height: 720 },
   });
+
+  // Up/Down arrow navigation inside Quick Sweep list.
+  useEffect(() => {
+    if (activeBucket === 'duplicates' || filteredFiles.length === 0) return;
+    const handleKey = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || isEditableTarget(e.target)) return;
+      if (e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return;
+      if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
+      e.preventDefault();
+      const curIdx = activePreviewFile
+        ? filteredFiles.findIndex((f) => f.path === activePreviewFile.path)
+        : 0;
+      const nextIdx =
+        e.key === 'ArrowDown'
+          ? Math.min(filteredFiles.length - 1, curIdx + 1)
+          : Math.max(0, curIdx - 1);
+      const nextFile = filteredFiles[nextIdx];
+      if (nextFile) {
+        clearHoverTimer();
+        setPreviewedPath(nextFile.path);
+        rowVirtualizer.scrollToIndex(nextIdx, { align: 'auto' });
+      }
+    };
+    window.addEventListener('keydown', handleKey);
+    return () => window.removeEventListener('keydown', handleKey);
+  }, [activeBucket, filteredFiles, activePreviewFile, clearHoverTimer, rowVirtualizer]);
+
+  const handleHoverPreview = useCallback(
+    (path: string) => {
+      if (!hoverPreview) return;
+      clearHoverTimer();
+      hoverTimerRef.current = setTimeout(() => {
+        setPreviewedPath(path);
+      }, 80);
+    },
+    [hoverPreview, clearHoverTimer],
+  );
 
   const handleRowClick = (
     index: number,
     path: string,
     event: { shiftKey: boolean; ctrlKey: boolean; metaKey: boolean },
   ) => {
+    clearHoverTimer();
+    setPreviewedPath(path);
+
     if (event.shiftKey && anchorIndex !== null) {
       const start = Math.min(anchorIndex, index);
       const end = Math.max(anchorIndex, index);
@@ -210,7 +295,6 @@ export function QuickSweep({
       return;
     }
 
-    setSelectedPaths(new Set([path]));
     setAnchorIndex(index);
   };
 
@@ -235,11 +319,37 @@ export function QuickSweep({
     }
   };
 
+  const handleSingleFileTrash = async (file: ScannedFile) => {
+    if (releasingMedia) return;
+    if (isMediaExtension(file.extension)) {
+      setReleasingMedia(true);
+      await waitForMediaUnmount();
+    }
+    try {
+      await onTrashSelected([file.path]);
+    } finally {
+      setReleasingMedia(false);
+    }
+  };
+
+  const handleSingleFileMove = async (file: ScannedFile, destDir: string) => {
+    if (releasingMedia) return;
+    if (isMediaExtension(file.extension)) {
+      setReleasingMedia(true);
+      await waitForMediaUnmount();
+    }
+    try {
+      await onMoveSelected([file.path], destDir);
+    } finally {
+      setReleasingMedia(false);
+    }
+  };
+
   const handleMoveTo = (destDir: string) => {
     setMoveMenuOpen(false);
     const list = Array.from(selectedPaths);
     if (list.length > 0) {
-      onMoveSelected(list, destDir);
+      void onMoveSelected(list, destDir);
       setSelectedPaths(new Set());
     }
   };
@@ -250,437 +360,573 @@ export function QuickSweep({
     if (typeof picked === 'string' && picked.trim().length > 0) {
       const list = Array.from(selectedPaths);
       if (list.length > 0) {
-        onMoveSelected(list, picked);
+        void onMoveSelected(list, picked);
         setSelectedPaths(new Set());
       }
     }
   };
 
-  const bucketCards: Array<{
-    key: BucketFilter;
-    label: string;
-    icon: typeof File;
-    accent: string;
-    subtitle: string;
-  }> = [
+  const handleTriageFromFile = (file: ScannedFile) => {
+    const baseList =
+      activeBucket === 'duplicates'
+        ? scanResult?.duplicates.flatMap((g) => g.files.map((f) => f.path)) ?? []
+        : filteredFiles.map((f) => f.path);
+    const idx = baseList.indexOf(file.path);
+    if (idx > 0) {
+      onTriageSelected([...baseList.slice(idx), ...baseList.slice(0, idx)]);
+    } else if (baseList.length > 0) {
+      onTriageSelected(baseList);
+    } else {
+      onTriageSelected([file.path]);
+    }
+  };
+
+  if (!scanResult) {
+    return null;
+  }
+
+  const primaryNav: { id: BucketFilter; label: string; icon: typeof File; count: number; bytes: number; isGroups?: boolean }[] = [
     {
-      key: 'duplicates',
-      label: 'Exact Duplicates',
+      id: 'all',
+      label: 'All files',
+      icon: Layers,
+      ...getBucketCountAndBytes(scanResult, 'all'),
+    },
+    {
+      id: 'duplicates',
+      label: 'Exact duplicates',
       icon: Copy,
-      accent: 'text-rose-400',
-      subtitle: 'reclaimable',
+      isGroups: true,
+      ...getBucketCountAndBytes(scanResult, 'duplicates'),
     },
     {
-      key: 'installers',
-      label: 'Installers',
-      icon: Package,
-      accent: 'text-amber-400',
-      subtitle: 'total',
-    },
-    {
-      key: 'archives',
-      label: 'Archives',
-      icon: Archive,
-      accent: 'text-sky-400',
-      subtitle: 'total',
-    },
-    {
-      key: 'large',
-      label: 'Large Files',
+      id: 'large',
+      label: 'Large files',
       icon: HardDrive,
-      accent: 'text-orange-400',
-      subtitle: 'total',
-    },
-    {
-      key: 'mediaAssets',
-      label: 'Media & Assets',
-      icon: ImageIcon,
-      accent: 'text-violet-400',
-      subtitle: 'total',
-    },
-    {
-      key: 'documents',
-      label: 'Documents',
-      icon: FileText,
-      accent: 'text-emerald-400',
-      subtitle: 'total',
-    },
-    {
-      key: 'other',
-      label: 'Other',
-      icon: File,
-      accent: 'text-zinc-400',
-      subtitle: 'total',
+      ...getBucketCountAndBytes(scanResult, 'large'),
     },
   ];
 
-  const selectedArray = Array.from(selectedPaths);
+  const categoryNav: { id: BucketFilter; label: string; icon: typeof File; count: number; bytes: number }[] = [
+    { id: 'installers', label: 'Installers', icon: Package, ...getBucketCountAndBytes(scanResult, 'installers') },
+    { id: 'archives', label: 'Archives', icon: Archive, ...getBucketCountAndBytes(scanResult, 'archives') },
+    { id: 'mediaAssets', label: 'Media & assets', icon: ImageIcon, ...getBucketCountAndBytes(scanResult, 'mediaAssets') },
+    { id: 'documents', label: 'Documents', icon: FileText, ...getBucketCountAndBytes(scanResult, 'documents') },
+    { id: 'other', label: 'Other', icon: File, ...getBucketCountAndBytes(scanResult, 'other') },
+  ];
 
-  if (isScanning && !scanResult) {
-    return (
-      <div className="flex flex-1 flex-col items-center justify-center gap-3 p-8 text-center">
-        <Loader2 className="h-7 w-7 animate-spin text-indigo-400" />
-        <div className="text-sm font-medium text-zinc-200">
-          {scanProgress?.stage === 'sizing' ||
-          scanProgress?.stage === 'partial_hash' ||
-          scanProgress?.stage === 'full_hash'
-            ? 'Checking duplicates...'
-            : 'Scanning folder...'}
-        </div>
-        {scanProgress && scanProgress.current > 0 && (
-          <div className="text-xs text-zinc-500 tabular-nums">
-            {scanProgress.total > 0
-              ? `${scanProgress.current} / ${scanProgress.total}`
-              : `${scanProgress.current} files found`}
-          </div>
-        )}
-        <button
-          type="button"
-          onClick={onCancelScan}
-          className="mt-1 rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-1.5 text-xs font-medium text-zinc-300 hover:bg-zinc-800"
-        >
-          Cancel
-        </button>
-      </div>
-    );
-  }
+  const isCheckingDuplicates =
+    scanProgress?.stage === 'sizing' ||
+    scanProgress?.stage === 'partial_hash' ||
+    scanProgress?.stage === 'full_hash';
 
-  if (!scanResult) return null;
+  const activeCount =
+    activeBucket === 'duplicates' ? scanResult.duplicates.length : filteredFiles.length;
 
   return (
-    <div className="relative flex min-h-0 flex-1 flex-col gap-4 overflow-hidden p-4">
-      {/* Inline scan banner when rescanning */}
-      {isScanning && (
-        <div className="flex shrink-0 items-center justify-between rounded-lg border border-indigo-500/30 bg-indigo-500/10 px-3 py-2 text-xs text-indigo-200">
-          <div className="flex items-center gap-2">
-            <Loader2 className="h-3.5 w-3.5 animate-spin" />
-            <span>
-              {scanProgress?.stage === 'sizing' ||
-              scanProgress?.stage === 'partial_hash' ||
-              scanProgress?.stage === 'full_hash'
-                ? 'Checking duplicates...'
-                : 'Rescanning folder...'}
-            </span>
-            {scanProgress && scanProgress.current > 0 && (
-              <span className="text-indigo-300/80 tabular-nums">
-                ({scanProgress.total > 0
-                  ? `${scanProgress.current}/${scanProgress.total}`
-                  : scanProgress.current})
+    <div className="relative flex min-h-0 flex-1 overflow-hidden bg-[#141415]">
+      {/* Left Sidebar: Graphite Buckets */}
+      <aside
+        aria-label="Buckets"
+        className="flex w-56 shrink-0 flex-col overflow-y-auto border-r border-white/[0.08] bg-[#0f0f10] p-3"
+      >
+        <div className="px-2.5 pb-2 pt-1 text-xs font-medium text-[#85858b]">Buckets</div>
+
+        <nav className="flex flex-col gap-0.5">
+          {primaryNav.map((item) => {
+            const Icon = item.icon;
+            const active = activeBucket === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                aria-pressed={active}
+                title={
+                  item.isGroups
+                    ? `${formatBytes(item.bytes)} reclaimable`
+                    : `${formatBytes(item.bytes)} total`
+                }
+                onClick={() => onBucketChange(item.id)}
+                className={`flex h-9 w-full items-center gap-2.5 rounded-lg px-2.5 text-left text-[13px] transition-colors duration-150 ${
+                  active
+                    ? 'active-surface font-medium text-[#ededed]'
+                    : 'text-[#a1a1a6] hover:bg-[#19191b] hover:text-[#ededed]'
+                }`}
+              >
+                <Icon className="h-4 w-4 shrink-0 text-[#85858b]" strokeWidth={1.5} />
+                <span className="min-w-0 flex-1 truncate">{item.label}</span>
+                {active && (
+                  <span
+                    aria-hidden="true"
+                    className="h-1.5 w-1.5 shrink-0 rounded-full bg-[#e5a93c]"
+                  />
+                )}
+                <span className="font-mono-num shrink-0 text-xs text-[#85858b]">
+                  {item.count}
+                </span>
+              </button>
+            );
+          })}
+        </nav>
+
+        <div className="my-3 border-t border-white/[0.08]" />
+
+        <div className="px-2.5 pb-2 text-xs font-medium text-[#85858b]">By type</div>
+
+        <nav className="flex flex-col gap-0.5">
+          {categoryNav.map((item) => {
+            const Icon = item.icon;
+            const active = activeBucket === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                aria-pressed={active}
+                title={`${formatBytes(item.bytes)} total`}
+                onClick={() => onBucketChange(item.id)}
+                className={`flex h-9 w-full items-center gap-2.5 rounded-lg px-2.5 text-left text-[13px] transition-colors duration-150 ${
+                  active
+                    ? 'active-surface font-medium text-[#ededed]'
+                    : 'text-[#a1a1a6] hover:bg-[#19191b] hover:text-[#ededed]'
+                }`}
+              >
+                <Icon className="h-4 w-4 shrink-0 text-[#85858b]" strokeWidth={1.5} />
+                <span className="min-w-0 flex-1 truncate">{item.label}</span>
+                {active && (
+                  <span
+                    aria-hidden="true"
+                    className="h-1.5 w-1.5 shrink-0 rounded-full bg-[#e5a93c]"
+                  />
+                )}
+                <span className="font-mono-num shrink-0 text-xs text-[#85858b]">
+                  {item.count}
+                </span>
+              </button>
+            );
+          })}
+        </nav>
+
+        <div className="mt-auto border-t border-white/[0.08] px-2.5 pt-3 text-[11px] text-[#85858b]">
+          <div className="truncate font-mono-num">{scanResult.rootPath}</div>
+          <div className="mt-1 font-mono-num">
+            {formatBytes(scanResult.files.reduce((s, f) => s + f.sizeBytes, 0))} total
+          </div>
+        </div>
+      </aside>
+
+      {/* Center: Virtualized File List / Duplicate Groups */}
+      <div className="relative flex min-w-0 flex-1 flex-col overflow-hidden">
+        {isScanning && (
+          <div className="flex h-9 shrink-0 items-center justify-between border-b border-white/[0.08] bg-[#19191b] px-4 text-xs text-[#a1a1a6]">
+            <div className="flex items-center gap-2">
+              <Loader2 className="h-3.5 w-3.5 animate-spin text-[#e5a93c]" />
+              <span>
+                {isCheckingDuplicates ? 'Checking duplicates' : 'Rescanning folder'}
+                {scanProgress && scanProgress.total > 0
+                  ? ` · ${scanProgress.current} / ${scanProgress.total}`
+                  : scanProgress && scanProgress.current > 0
+                    ? ` · ${scanProgress.current}`
+                    : ''}
               </span>
+            </div>
+            <button
+              type="button"
+              onClick={onCancelScan}
+              className="rounded px-2 py-0.5 text-xs text-[#a1a1a6] hover:bg-[#232325] hover:text-[#ededed]"
+            >
+              Cancel
+            </button>
+          </div>
+        )}
+
+        {/* List Header */}
+        <div className="flex h-12 shrink-0 items-center justify-between gap-3 border-b border-white/[0.08] bg-[#141415] px-4">
+          <div className="flex min-w-0 items-center gap-2.5">
+            <h2 className="truncate text-sm font-medium text-[#ededed]">
+              {BUCKET_LABELS[activeBucket]}
+            </h2>
+            <span className="font-mono-num text-xs text-[#85858b]">
+              {activeCount}
+              {activeBucket === 'duplicates' ? (activeCount === 1 ? ' group' : ' groups') : ''}
+            </span>
+            {activeBucket !== 'duplicates' && filteredFiles.length > 0 && (
+              <button
+                type="button"
+                onClick={toggleSelectAll}
+                className="ml-1 rounded px-2 py-1 text-xs text-[#a1a1a6] transition-colors duration-150 hover:bg-[#19191b] hover:text-[#ededed]"
+              >
+                {allVisibleSelected ? 'Clear selection' : `Select all (${filteredFiles.length})`}
+              </button>
             )}
           </div>
-          <button
-            type="button"
-            onClick={onCancelScan}
-            className="font-medium text-indigo-300 hover:text-indigo-100"
-          >
-            Cancel
-          </button>
-        </div>
-      )}
 
-      {/* Bucket Summary Cards */}
-      <div className="grid shrink-0 grid-cols-2 gap-2 sm:grid-cols-4 lg:grid-cols-7">
-        {bucketCards.map((card) => {
-          const Icon = card.icon;
-          const { count, bytes } = getBucketCountAndBytes(scanResult, card.key);
-          const isActive = activeBucket === card.key;
-          const unitLabel =
-            card.key === 'duplicates' ? (count === 1 ? 'group' : 'groups') : count === 1 ? 'file' : 'files';
-
-          return (
+          <div className="flex shrink-0 items-center gap-2">
             <button
-              key={card.key}
               type="button"
-              onClick={() => {
-                onBucketChange(isActive ? 'all' : card.key);
-                setSelectedPaths(new Set());
-                setAnchorIndex(null);
-              }}
-              className={`flex flex-col rounded-xl border p-3 text-left transition-colors ${
-                isActive
-                  ? 'border-indigo-500/70 bg-indigo-500/10'
-                  : 'border-zinc-800/90 bg-zinc-900/60 hover:border-zinc-700 hover:bg-zinc-900'
+              role="switch"
+              aria-checked={hoverPreview}
+              onClick={() => setHoverPreview((v) => !v)}
+              title="Preview files when hovering rows"
+              className={`flex h-7 items-center gap-1.5 rounded-md border px-2 text-xs transition-colors duration-150 ${
+                hoverPreview
+                  ? 'border-white/[0.14] bg-[#232325] text-[#ededed]'
+                  : 'border-white/[0.08] bg-[#19191b] text-[#85858b] hover:text-[#a1a1a6]'
               }`}
             >
-              <div className="flex items-center justify-between">
-                <Icon className={`h-4 w-4 ${card.accent}`} />
-                <span className="text-[11px] text-zinc-500 tabular-nums">
-                  {count} {unitLabel}
-                </span>
-              </div>
-              <div className="mt-2 truncate text-xs font-medium text-zinc-200">{card.label}</div>
-              <div className="mt-0.5 text-[11px] text-zinc-500 tabular-nums">
-                {formatBytes(bytes)} {card.subtitle}
-              </div>
+              <Eye className="h-3.5 w-3.5" strokeWidth={1.5} />
+              <span>Hover</span>
             </button>
-          );
-        })}
-      </div>
 
-      {/* Toolbar */}
-      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-2">
-          <h2 className="text-sm font-semibold text-zinc-100">
-            {BUCKET_LABELS[activeBucket]}
-          </h2>
-          {activeBucket !== 'all' && (
-            <button
-              type="button"
-              onClick={() => onBucketChange('all')}
-              className="rounded-md border border-zinc-800 bg-zinc-900 px-2 py-0.5 text-[11px] text-zinc-400 hover:text-zinc-200"
-            >
-              Show all
-            </button>
-          )}
-          {activeBucket !== 'duplicates' && filteredFiles.length > 0 && (
-            <button
-              type="button"
-              onClick={toggleSelectAll}
-              className="ml-1 text-xs font-medium text-indigo-400 hover:text-indigo-300"
-            >
-              {allVisibleSelected ? 'Clear selection' : `Select all (${filteredFiles.length})`}
-            </button>
-          )}
+            {activeBucket !== 'duplicates' && (
+              <select
+                aria-label="Sort files"
+                value={sortKey}
+                onChange={(e) => setSortKey(e.target.value as SortKey)}
+                className="h-7 rounded-md border border-white/[0.08] bg-[#19191b] px-2 text-xs text-[#ededed] outline-none focus:border-[#e5a93c]/60"
+              >
+                <option value="newest">Newest first</option>
+                <option value="oldest">Oldest first</option>
+                <option value="largest">Largest first</option>
+                <option value="name">Name (A–Z)</option>
+              </select>
+            )}
+          </div>
         </div>
 
-        {activeBucket !== 'duplicates' && (
-          <div className="flex items-center gap-2">
-            <label htmlFor="sift-sort" className="text-xs text-zinc-500">
-              Sort
-            </label>
-            <select
-              id="sift-sort"
-              value={sortKey}
-              onChange={(e) => setSortKey(e.target.value as SortKey)}
-              className="h-8 rounded-lg border border-zinc-800 bg-zinc-900 px-2.5 text-xs text-zinc-200 outline-none focus:border-indigo-500"
+        {/* Scrollable Content */}
+        {activeBucket === 'duplicates' ? (
+          <div className="min-h-0 flex-1 overflow-y-auto p-4 pb-24">
+            <DuplicateGroups
+              groups={scanResult.duplicates}
+              selectedPaths={selectedPaths}
+              previewedPath={activePreviewFile?.path ?? null}
+              onPreviewFile={(p) => {
+                clearHoverTimer();
+                setPreviewedPath(p);
+              }}
+              onToggleSelect={(path) => {
+                setSelectedPaths((prev) => {
+                  const next = new Set(prev);
+                  if (next.has(path)) next.delete(path);
+                  else next.add(path);
+                  return next;
+                });
+              }}
+              onSelectPaths={(paths) => setSelectedPaths(new Set(paths))}
+              onOpenFile={onOpenFile}
+              onRevealFile={onRevealFile}
+            />
+          </div>
+        ) : filteredFiles.length === 0 ? (
+          <div className="flex flex-1 flex-col items-center justify-center p-8 text-center">
+            <File className="mb-2 h-7 w-7 text-[#85858b]" strokeWidth={1.5} />
+            <div className="text-sm font-medium text-[#ededed]">No files in this bucket</div>
+            <div className="mt-1 text-xs text-[#85858b]">
+              Pick another bucket from the left sidebar
+            </div>
+          </div>
+        ) : (
+          <div
+            ref={scrollContainerRef}
+            onMouseLeave={clearHoverTimer}
+            className="min-h-0 flex-1 overflow-y-auto pb-24"
+          >
+            <div
+              style={{
+                height: `${rowVirtualizer.getTotalSize()}px`,
+                width: '100%',
+                position: 'relative',
+              }}
             >
-              <option value="newest">Newest first</option>
-              <option value="oldest">Oldest first</option>
-              <option value="largest">Largest first</option>
-              <option value="name">Name (A–Z)</option>
-            </select>
+              {rowVirtualizer.getVirtualItems().map((virtualRow) => {
+                const file = filteredFiles[virtualRow.index];
+                const checked = selectedPaths.has(file.path);
+                const isPreviewed = activePreviewFile?.path === file.path;
+                const isKept = keptPaths.has(file.path);
+                const Icon = CATEGORY_ICONS[file.category];
+                const isImage = isImageExtension(file.extension);
+                const relSub = getRelativeSubfolder(file.path, scanResult.rootPath);
+
+                return (
+                  <div
+                    key={file.path}
+                    data-index={virtualRow.index}
+                    role="row"
+                    aria-selected={checked}
+                    onClick={(e) => handleRowClick(virtualRow.index, file.path, e)}
+                    onDoubleClick={() => handleTriageFromFile(file)}
+                    onMouseEnter={() => handleHoverPreview(file.path)}
+                    style={{
+                      position: 'absolute',
+                      top: 0,
+                      left: 0,
+                      width: '100%',
+                      height: `${virtualRow.size}px`,
+                      transform: `translateY(${virtualRow.start}px)`,
+                    }}
+                    className={`flex cursor-pointer items-center gap-3 border-b border-white/[0.05] px-4 transition-colors duration-150 ${
+                      isPreviewed
+                        ? 'bg-[#232325]'
+                        : checked
+                          ? 'bg-white/[0.04]'
+                          : 'hover:bg-[#19191b]'
+                    }`}
+                  >
+                    {isPreviewed && (
+                      <span
+                        aria-hidden="true"
+                        className="absolute inset-y-0 left-0 w-0.5 bg-[#e5a93c]"
+                      />
+                    )}
+
+                    <label
+                      onClick={(e) => e.stopPropagation()}
+                      className="relative flex h-4 w-4 shrink-0 cursor-pointer items-center justify-center"
+                    >
+                      <input
+                        type="checkbox"
+                        aria-label={`Select ${file.name}`}
+                        checked={checked}
+                        onChange={() => handleToggleCheckbox(virtualRow.index, file.path)}
+                        className="peer h-4 w-4 cursor-pointer appearance-none rounded border border-white/[0.20] bg-[#141415] transition-colors duration-150 checked:border-[#ededed] checked:bg-[#ededed] hover:border-white/[0.35]"
+                      />
+                      <Check
+                        aria-hidden="true"
+                        className="pointer-events-none absolute h-3 w-3 text-[#141415] opacity-0 peer-checked:opacity-100"
+                        strokeWidth={2.5}
+                      />
+                    </label>
+
+                    {isImage ? (
+                      <img
+                        src={toAssetUrl(file.path)}
+                        alt=""
+                        loading="lazy"
+                        className="h-9 w-9 shrink-0 rounded-md border border-white/[0.08] bg-[#19191b] object-cover"
+                      />
+                    ) : (
+                      <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-md border border-white/[0.08] bg-[#19191b] text-[#85858b]">
+                        <Icon className="h-4 w-4" strokeWidth={1.5} />
+                      </div>
+                    )}
+
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-2">
+                        <span className="truncate text-[13.5px] font-medium text-[#ededed]">
+                          {file.name}
+                        </span>
+                        {isKept && (
+                          <span className="inline-flex shrink-0 items-center gap-1 text-[11px] font-medium text-[#4cc38a]">
+                            <CheckCircle2 className="h-3 w-3" strokeWidth={1.5} />
+                            Kept
+                          </span>
+                        )}
+                      </div>
+                      <div className="truncate text-xs text-[#85858b]">
+                        {CATEGORY_LABELS[file.category]}
+                        {relSub ? ` · ${relSub}` : ''}
+                      </div>
+                    </div>
+
+                    <div className="font-mono-num w-20 shrink-0 text-right text-xs text-[#a1a1a6]">
+                      {formatBytes(file.sizeBytes)}
+                    </div>
+
+                    <div className="font-mono-num hidden w-28 shrink-0 text-right text-xs text-[#85858b] md:block">
+                      {formatDate(file.modifiedMs)}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
+        {/* Floating Bulk Action Bar */}
+        {selectedPaths.size > 0 && (
+          <div
+            role="toolbar"
+            aria-label="Bulk actions"
+            className="absolute bottom-4 left-1/2 z-30 flex -translate-x-1/2 items-center gap-2 rounded-xl border border-white/[0.12] bg-[#19191b] px-3 py-2 shadow-2xl shadow-black/80"
+          >
+            <span className="font-mono-num px-2 text-xs font-medium text-[#ededed]">
+              {selectedPaths.size} selected
+            </span>
+
+            <div className="h-4 w-px bg-white/[0.10]" />
+
+            <div ref={moveMenuRef} className="relative">
+              <button
+                type="button"
+                onClick={() => setMoveMenuOpen((v) => !v)}
+                className="flex h-8 items-center gap-1.5 rounded-lg border border-white/[0.08] bg-[#232325] px-2.5 text-xs font-medium text-[#ededed] transition-colors duration-150 hover:border-white/[0.16]"
+              >
+                <FolderInput className="h-3.5 w-3.5 text-[#a1a1a6]" strokeWidth={1.5} />
+                Move to
+              </button>
+
+              {moveMenuOpen && (
+                <div className="absolute bottom-10 left-0 w-60 rounded-xl border border-white/[0.10] bg-[#19191b] p-1.5 shadow-2xl shadow-black/70">
+                  {pinnedDestinations.length > 0 && (
+                    <div className="mb-1 border-b border-white/[0.08] pb-1">
+                      <div className="px-2 py-1 text-[11px] font-medium text-[#85858b]">
+                        Pinned folders
+                      </div>
+                      {pinnedDestinations.map((dest, idx) => (
+                        <button
+                          key={dest.id}
+                          type="button"
+                          onClick={() => handleMoveTo(dest.path)}
+                          className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs text-[#ededed] hover:bg-[#232325]"
+                        >
+                          <kbd className="keycap shrink-0">{idx + 1}</kbd>
+                          <span className="truncate">{dest.label}</span>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => void handlePickAndMove()}
+                    className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs font-medium text-[#ededed] hover:bg-[#232325]"
+                  >
+                    <FolderInput className="h-3.5 w-3.5 text-[#a1a1a6]" strokeWidth={1.5} />
+                    Choose folder
+                  </button>
+                </div>
+              )}
+            </div>
+
+            <button
+              type="button"
+              onClick={() => {
+                onTriageSelected(Array.from(selectedPaths));
+                setSelectedPaths(new Set());
+              }}
+              className="btn-primary flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-xs font-medium"
+            >
+              <Layers className="h-3.5 w-3.5" strokeWidth={1.5} />
+              Triage these
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                const list = Array.from(selectedPaths);
+                void onTrashSelected(list);
+                setSelectedPaths(new Set());
+              }}
+              className="flex h-8 items-center gap-1.5 rounded-lg border border-[#e5484d]/30 bg-[#e5484d]/15 px-2.5 text-xs font-medium text-[#e5484d] transition-colors duration-150 hover:bg-[#e5484d]/25"
+            >
+              <Trash2 className="h-3.5 w-3.5" strokeWidth={1.5} />
+              Trash selected
+            </button>
+
+            <button
+              type="button"
+              aria-label="Clear selection"
+              onClick={() => setSelectedPaths(new Set())}
+              className="rounded-md p-1 text-[#85858b] hover:bg-[#232325] hover:text-[#ededed]"
+            >
+              <X className="h-3.5 w-3.5" strokeWidth={1.5} />
+            </button>
           </div>
         )}
       </div>
 
-      {/* Content */}
-      {activeBucket === 'duplicates' ? (
-        <div className="min-h-0 flex-1 overflow-y-auto pb-20">
-          <DuplicateGroups
-            groups={scanResult.duplicates}
-            selectedPaths={selectedPaths}
-            onToggleSelect={(path) => {
-              setSelectedPaths((prev) => {
-                const next = new Set(prev);
-                if (next.has(path)) next.delete(path);
-                else next.add(path);
-                return next;
-              });
-            }}
-            onSelectPaths={(paths) => setSelectedPaths(new Set(paths))}
-            onOpenFile={onOpenFile}
-            onRevealFile={onRevealFile}
-          />
-        </div>
-      ) : filteredFiles.length === 0 ? (
-        <div className="flex flex-1 flex-col items-center justify-center rounded-xl border border-zinc-800/80 bg-zinc-900/40 px-6 py-16 text-center">
-          <CheckCircle2 className="mb-3 h-8 w-8 text-emerald-500/70" />
-          <h3 className="text-sm font-medium text-zinc-200">Nothing here</h3>
-          <p className="mt-1 text-xs text-zinc-500">
-            No files match this filter in the active folder.
-          </p>
-        </div>
-      ) : (
-        <div
-          ref={scrollContainerRef}
-          className="min-h-0 flex-1 overflow-y-auto rounded-xl border border-zinc-800 bg-zinc-900/40 pb-20"
-        >
-          <div
-            style={{
-              height: `${rowVirtualizer.getTotalSize()}px`,
-              width: '100%',
-              position: 'relative',
-            }}
-          >
-            {rowVirtualizer.getVirtualItems().map((virtualRow) => {
-              const file = filteredFiles[virtualRow.index];
-              const isSelected = selectedPaths.has(file.path);
-              const isKept = keptPaths.has(file.path);
-              const Icon = CATEGORY_ICONS[file.category];
+      {/* Right Pane: Live Click/Hover Preview & Quick Actions */}
+      <aside
+        aria-label="Quick preview"
+        className="hidden w-[340px] shrink-0 flex-col border-l border-white/[0.08] bg-[#0f0f10] lg:flex xl:w-[400px]"
+      >
+        {activePreviewFile ? (
+          <>
+            <div className="flex min-h-0 flex-1 flex-col">
+              <PreviewCanvas
+                file={activePreviewFile}
+                compact
+                releasingMedia={releasingMedia}
+                onOpenFile={onOpenFile}
+                onRevealFile={onRevealFile}
+              />
+            </div>
 
-              return (
-                <div
-                  key={file.path}
-                  data-index={virtualRow.index}
-                  onClick={(e) => handleRowClick(virtualRow.index, file.path, e)}
-                  style={{
-                    position: 'absolute',
-                    top: 0,
-                    left: 0,
-                    width: '100%',
-                    height: `${virtualRow.size}px`,
-                    transform: `translateY(${virtualRow.start}px)`,
-                  }}
-                  className={`flex cursor-pointer select-none items-center gap-3 border-b border-zinc-800/60 px-3 transition-colors ${
-                    isSelected
-                      ? 'bg-indigo-500/15'
-                      : 'hover:bg-zinc-800/40'
-                  }`}
-                >
-                  <input
-                    type="checkbox"
-                    aria-label={`Select ${file.name}`}
-                    checked={isSelected}
-                    onClick={(e) => e.stopPropagation()}
-                    onChange={() => handleToggleCheckbox(virtualRow.index, file.path)}
-                    className="h-4 w-4 shrink-0 rounded border-zinc-600 bg-zinc-950 accent-indigo-500"
-                  />
-
-                  <Icon className="h-4 w-4 shrink-0 text-zinc-500" />
-
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-center gap-2">
-                      <span className="truncate text-sm font-medium text-zinc-100">
-                        {file.name}
-                      </span>
-                      {isKept && (
-                        <span className="shrink-0 rounded bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-medium text-emerald-300">
-                          Kept
-                        </span>
-                      )}
-                      {file.isLarge && (
-                        <span className="shrink-0 rounded bg-orange-500/15 px-1.5 py-0.5 text-[10px] font-medium text-orange-300">
-                          Large
-                        </span>
-                      )}
-                    </div>
-                    <div className="truncate text-[11px] text-zinc-500">
-                      {CATEGORY_LABELS[file.category]} · {getParentDir(file.path)}
-                    </div>
-                  </div>
-
-                  <div className="hidden w-20 shrink-0 text-right text-xs text-zinc-300 tabular-nums sm:block">
-                    {formatBytes(file.sizeBytes)}
-                  </div>
-
-                  <div className="hidden w-32 shrink-0 text-right text-xs text-zinc-500 tabular-nums md:block">
-                    {formatDate(file.modifiedMs)}
-                  </div>
-
-                  <div
-                    className="flex shrink-0 items-center gap-0.5"
-                    onClick={(e) => e.stopPropagation()}
-                  >
-                    <button
-                      type="button"
-                      onClick={() => onOpenFile(file.path)}
-                      aria-label={`Open ${file.name}`}
-                      title="Open file"
-                      className="rounded-md p-1.5 text-zinc-500 hover:bg-zinc-800 hover:text-zinc-200"
-                    >
-                      <ExternalLink className="h-3.5 w-3.5" />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => onRevealFile(file.path)}
-                      aria-label={`Reveal ${file.name} in Explorer`}
-                      title="Reveal in Explorer"
-                      className="rounded-md p-1.5 text-zinc-500 hover:bg-zinc-800 hover:text-zinc-200"
-                    >
-                      <FolderSearch className="h-3.5 w-3.5" />
-                    </button>
-                  </div>
+            <div className="shrink-0 space-y-3 border-t border-white/[0.08] bg-[#0f0f10] p-4">
+              <div className="min-w-0">
+                <div className="truncate text-sm font-medium text-[#ededed]">
+                  {activePreviewFile.name}
                 </div>
-              );
-            })}
-          </div>
-        </div>
-      )}
+                <div className="font-mono-num mt-0.5 text-xs text-[#85858b]">
+                  {formatBytes(activePreviewFile.sizeBytes)} ·{' '}
+                  {formatDate(activePreviewFile.modifiedMs)}
+                </div>
+              </div>
 
-      {/* Floating Bulk Action Bar */}
-      {selectedPaths.size > 0 && (
-        <div className="absolute bottom-6 left-1/2 z-40 flex -translate-x-1/2 items-center gap-2 rounded-2xl border border-zinc-700 bg-zinc-900/95 px-4 py-2.5 shadow-2xl shadow-black/70 backdrop-blur">
-          <span className="mr-1 text-xs font-semibold text-zinc-100 tabular-nums">
-            {selectedPaths.size} selected
-          </span>
-
-          <div className="h-4 w-px bg-zinc-700" />
-
-          <div ref={moveMenuRef} className="relative">
-            <button
-              type="button"
-              onClick={() => setMoveMenuOpen((v) => !v)}
-              className="flex items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-800 px-3 py-1.5 text-xs font-medium text-zinc-100 transition-colors hover:bg-zinc-700"
-            >
-              <FolderInput className="h-3.5 w-3.5 text-indigo-400" />
-              Move to...
-            </button>
-
-            {moveMenuOpen && (
-              <div className="absolute bottom-10 left-0 z-50 w-56 rounded-xl border border-zinc-700 bg-zinc-900 p-1.5 shadow-2xl shadow-black/70">
-                {pinnedDestinations.map((dest, idx) => (
-                  <button
-                    key={dest.id}
-                    type="button"
-                    onClick={() => handleMoveTo(dest.path)}
-                    className="flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left text-xs text-zinc-200 hover:bg-zinc-800"
-                  >
-                    <span className="truncate font-medium">{dest.label}</span>
-                    <kbd className="ml-2 rounded bg-zinc-800 px-1.5 py-0.5 text-[10px] text-zinc-400">
-                      {idx + 1}
-                    </kbd>
-                  </button>
-                ))}
-                {pinnedDestinations.length > 0 && (
-                  <div className="my-1 border-t border-zinc-800" />
-                )}
+              <div className="grid grid-cols-2 gap-2">
                 <button
                   type="button"
-                  onClick={() => void handlePickAndMove()}
-                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs font-medium text-indigo-300 hover:bg-indigo-500/15"
+                  onClick={() => onOpenFile(activePreviewFile.path)}
+                  className="flex h-8 items-center justify-center gap-1.5 rounded-lg border border-white/[0.08] bg-[#19191b] text-xs font-medium text-[#ededed] transition-colors duration-150 hover:border-white/[0.14] hover:bg-[#232325]"
                 >
-                  <FolderInput className="h-3.5 w-3.5" />
-                  Choose folder...
+                  <ExternalLink className="h-3.5 w-3.5 text-[#85858b]" strokeWidth={1.5} />
+                  Open
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onRevealFile(activePreviewFile.path)}
+                  className="flex h-8 items-center justify-center gap-1.5 rounded-lg border border-white/[0.08] bg-[#19191b] text-xs font-medium text-[#ededed] transition-colors duration-150 hover:border-white/[0.14] hover:bg-[#232325]"
+                >
+                  <FolderSearch className="h-3.5 w-3.5 text-[#85858b]" strokeWidth={1.5} />
+                  Explorer
                 </button>
               </div>
-            )}
+
+              {pinnedDestinations.length > 0 && (
+                <div className="flex flex-wrap gap-1.5">
+                  {pinnedDestinations.slice(0, 6).map((dest, idx) => (
+                    <button
+                      key={dest.id}
+                      type="button"
+                      disabled={releasingMedia}
+                      onClick={() => void handleSingleFileMove(activePreviewFile, dest.path)}
+                      className="flex h-7 max-w-full items-center gap-1.5 rounded-md border border-white/[0.08] bg-[#19191b] px-2 text-xs text-[#ededed] transition-colors duration-150 hover:border-white/[0.14] hover:bg-[#232325] disabled:opacity-40"
+                    >
+                      <kbd className="keycap shrink-0">{idx + 1}</kbd>
+                      <span className="truncate">{dest.label}</span>
+                    </button>
+                  ))}
+                </div>
+              )}
+
+              <div className="grid grid-cols-2 gap-2 pt-0.5">
+                <button
+                  type="button"
+                  disabled={releasingMedia}
+                  onClick={() => void handleSingleFileTrash(activePreviewFile)}
+                  className="flex h-8 items-center justify-center gap-1.5 rounded-lg border border-[#e5484d]/25 bg-[#e5484d]/10 text-xs font-medium text-[#e5484d] transition-colors duration-150 hover:bg-[#e5484d]/20 disabled:opacity-40"
+                >
+                  <Trash2 className="h-3.5 w-3.5" strokeWidth={1.5} />
+                  Trash
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleTriageFromFile(activePreviewFile)}
+                  className="btn-primary flex h-8 items-center justify-center gap-1.5 rounded-lg text-xs font-medium"
+                >
+                  <Layers className="h-3.5 w-3.5" strokeWidth={1.5} />
+                  Triage
+                </button>
+              </div>
+            </div>
+          </>
+        ) : (
+          <div className="flex flex-1 flex-col items-center justify-center gap-2 p-6 text-center">
+            <Eye className="h-6 w-6 text-[#85858b]" strokeWidth={1.5} />
+            <div className="text-xs font-medium text-[#a1a1a6]">Select or hover a file</div>
+            <div className="text-[11px] text-[#85858b]">Preview appears here instantly</div>
           </div>
-
-          <button
-            type="button"
-            onClick={() => {
-              onTrashSelected(selectedArray);
-              setSelectedPaths(new Set());
-            }}
-            className="flex items-center gap-1.5 rounded-lg border border-rose-500/30 bg-rose-500/15 px-3 py-1.5 text-xs font-medium text-rose-300 transition-colors hover:bg-rose-500/25"
-          >
-            <Trash2 className="h-3.5 w-3.5" />
-            Trash Selected
-          </button>
-
-          <button
-            type="button"
-            onClick={() => {
-              onTriageSelected(selectedArray);
-              setSelectedPaths(new Set());
-            }}
-            className="flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-medium text-white transition-colors hover:bg-indigo-500"
-          >
-            <Layers className="h-3.5 w-3.5" />
-            Triage These
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setSelectedPaths(new Set())}
-            aria-label="Clear selection"
-            className="ml-1 rounded-lg p-1 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-200"
-          >
-            <X className="h-3.5 w-3.5" />
-          </button>
-        </div>
-      )}
+        )}
+      </aside>
     </div>
   );
 }

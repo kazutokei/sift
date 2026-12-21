@@ -251,4 +251,60 @@ describe('useSiftStore', () => {
     expect(result.current.isScanning).toBe(false);
     expect(result.current.toasts.some((t) => t.variant === 'error')).toBe(true);
   });
+
+  it('goBack_restores_previous_bucket_view_and_folder', async () => {
+    const folderA = 'C:\\FolderA';
+    const folderB = 'C:\\FolderB';
+    const fileA = makeFile({ path: 'C:\\FolderA\\a.png', name: 'a.png', extension: 'png' });
+    const fileB = makeFile({ path: 'C:\\FolderB\\b.png', name: 'b.png', extension: 'png' });
+
+    vi.mocked(tauri.startScan).mockImplementation((folderPath) =>
+      Promise.resolve(
+        folderPath === folderA
+          ? makeScanResult(folderA, [fileA])
+          : makeScanResult(folderB, [fileB]),
+      ),
+    );
+
+    const { result } = renderHook(() => useSiftStore());
+    await waitFor(() => expect(tauri.getConfig).toHaveBeenCalled());
+
+    await act(async () => {
+      await result.current.openFolder(folderA);
+    });
+    expect(result.current.canGoBack).toBe(false);
+
+    act(() => {
+      result.current.setActiveBucket('mediaAssets');
+    });
+    expect(result.current.canGoBack).toBe(true);
+
+    act(() => {
+      result.current.setViewMode('rapidTriage');
+    });
+
+    await act(async () => {
+      await result.current.openFolder(folderB);
+    });
+    expect(result.current.activeFolder).toBe(folderB);
+
+    await act(async () => {
+      await result.current.goBack();
+    });
+    expect(result.current.activeFolder).toBe(folderA);
+    expect(result.current.viewMode).toBe('rapidTriage');
+    expect(result.current.activeBucket).toBe('mediaAssets');
+
+    await act(async () => {
+      await result.current.goBack();
+    });
+    expect(result.current.viewMode).toBe('quickSweep');
+    expect(result.current.activeBucket).toBe('mediaAssets');
+
+    await act(async () => {
+      await result.current.goBack();
+    });
+    expect(result.current.activeBucket).toBe('all');
+    expect(result.current.canGoBack).toBe(false);
+  });
 });

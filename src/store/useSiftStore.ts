@@ -130,6 +130,14 @@ function renamePathInScanResult(
   };
 }
 
+interface NavSnapshot {
+  folder: string | null;
+  viewMode: ViewMode;
+  activeBucket: BucketFilter;
+}
+
+const MAX_NAV_HISTORY = 30;
+
 export interface RenameOutcome {
   ok: boolean;
   item?: UndoItem;
@@ -141,8 +149,9 @@ export function useSiftStore() {
   const [scanResult, setScanResult] = useState<ScanResult | null>(null);
   const [isScanning, setIsScanning] = useState(false);
   const [scanProgress, setScanProgress] = useState<ScanProgress | null>(null);
-  const [viewMode, setViewMode] = useState<ViewMode>('quickSweep');
-  const [activeBucket, setActiveBucket] = useState<BucketFilter>('all');
+  const [viewMode, setViewModeState] = useState<ViewMode>('quickSweep');
+  const [activeBucket, setActiveBucketState] = useState<BucketFilter>('all');
+  const [navHistory, setNavHistory] = useState<NavSnapshot[]>([]);
   const [triageQueue, setTriageQueue] = useState<string[]>([]);
   const [triageIndex, setTriageIndex] = useState(0);
   const [keepByFolder, setKeepByFolder] = useState<Record<string, Set<string>>>({});
@@ -162,11 +171,62 @@ export function useSiftStore() {
   const activeFolderRef = useRef<string | null>(null);
   activeFolderRef.current = activeFolder;
 
+  const viewModeRef = useRef<ViewMode>('quickSweep');
+  viewModeRef.current = viewMode;
+
+  const activeBucketRef = useRef<BucketFilter>('all');
+  activeBucketRef.current = activeBucket;
+
+  const navHistoryRef = useRef<NavSnapshot[]>([]);
+  navHistoryRef.current = navHistory;
+
   const scanResultRef = useRef<ScanResult | null>(null);
   scanResultRef.current = scanResult;
 
   const scanRequestIdRef = useRef(0);
   const toastCounterRef = useRef(0);
+
+  const pushNavHistory = useCallback(() => {
+    const snapshot: NavSnapshot = {
+      folder: activeFolderRef.current,
+      viewMode: viewModeRef.current,
+      activeBucket: activeBucketRef.current,
+    };
+    setNavHistory((prev) => {
+      const last = prev[prev.length - 1];
+      if (
+        last &&
+        last.folder === snapshot.folder &&
+        last.viewMode === snapshot.viewMode &&
+        last.activeBucket === snapshot.activeBucket
+      ) {
+        return prev;
+      }
+      return [...prev.slice(-(MAX_NAV_HISTORY - 1)), snapshot];
+    });
+  }, []);
+
+  const setViewMode = useCallback(
+    (mode: ViewMode, opts?: { recordHistory?: boolean }) => {
+      if (mode === viewModeRef.current) return;
+      if (opts?.recordHistory !== false) {
+        pushNavHistory();
+      }
+      setViewModeState(mode);
+    },
+    [pushNavHistory],
+  );
+
+  const setActiveBucket = useCallback(
+    (bucket: BucketFilter, opts?: { recordHistory?: boolean }) => {
+      if (bucket === activeBucketRef.current) return;
+      if (opts?.recordHistory !== false) {
+        pushNavHistory();
+      }
+      setActiveBucketState(bucket);
+    },
+    [pushNavHistory],
+  );
 
   const pushToast = useCallback(
     (message: string, variant: ToastItem['variant'] = 'info') => {
@@ -273,7 +333,7 @@ export function useSiftStore() {
   );
 
   const openFolder = useCallback(
-    async (folderPath: string) => {
+    async (folderPath: string, opts?: { recordHistory?: boolean }) => {
       const trimmed = folderPath.trim();
       if (!trimmed) return;
 
@@ -281,10 +341,15 @@ export function useSiftStore() {
       const isSameFolder =
         prevFolder !== null && normalizeFolderKey(prevFolder) === normalizeFolderKey(trimmed);
 
+      if (!isSameFolder && opts?.recordHistory !== false && prevFolder !== null) {
+        pushNavHistory();
+      }
+
       setActiveFolder(trimmed);
       if (!isSameFolder) {
         setScanResult(null);
-        setActiveBucket('all');
+        setActiveBucketState('all');
+        setViewModeState('quickSweep');
         setTriageQueue([]);
         setTriageIndex(0);
       }
@@ -305,8 +370,47 @@ export function useSiftStore() {
 
       await runScan(trimmed, prevCfg);
     },
-    [persistConfig, runScan],
+    [persistConfig, pushNavHistory, runScan],
   );
+
+  const goBack = useCallback(async () => {
+    const history = navHistoryRef.current;
+    if (history.length === 0) return;
+
+    const prev = history[history.length - 1];
+    setNavHistory((list) => list.slice(0, -1));
+
+    const curFolder = activeFolderRef.current;
+    const folderChanged =
+      (prev.folder === null) !== (curFolder === null) ||
+      (prev.folder !== null &&
+        curFolder !== null &&
+        normalizeFolderKey(prev.folder) !== normalizeFolderKey(curFolder));
+
+    if (folderChanged) {
+      if (prev.folder === null) {
+        scanRequestIdRef.current += 1;
+        setActiveFolder(null);
+        setScanResult(null);
+        setIsScanning(false);
+        setScanProgress(null);
+        setTriageQueue([]);
+        setTriageIndex(0);
+        setActiveBucketState(prev.activeBucket);
+        setViewModeState(prev.viewMode);
+      } else {
+        setActiveBucketState(prev.activeBucket);
+        setViewModeState(prev.viewMode);
+        await openFolder(prev.folder, { recordHistory: false });
+        setActiveBucketState(prev.activeBucket);
+        setViewModeState(prev.viewMode);
+      }
+      return;
+    }
+
+    setActiveBucketState(prev.activeBucket);
+    setViewModeState(prev.viewMode);
+  }, [openFolder]);
 
   const rescan = useCallback(async () => {
     const folder = activeFolderRef.current;
@@ -409,12 +513,18 @@ export function useSiftStore() {
     });
   }, [triageQueue.length]);
 
-  const startTriageWith = useCallback((paths: string[]) => {
-    if (paths.length === 0) return;
-    setTriageQueue(paths);
-    setTriageIndex(0);
-    setViewMode('rapidTriage');
-  }, []);
+  const startTriageWith = useCallback(
+    (paths: string[]) => {
+      if (paths.length === 0) return;
+      if (viewModeRef.current !== 'rapidTriage') {
+        pushNavHistory();
+      }
+      setTriageQueue(paths);
+      setTriageIndex(0);
+      setViewModeState('rapidTriage');
+    },
+    [pushNavHistory],
+  );
 
   const moveFiles = useCallback(
     async (sources: string[], destDir: string) => {
@@ -659,6 +769,7 @@ export function useSiftStore() {
     scanProgress,
     viewMode,
     activeBucket,
+    canGoBack: navHistory.length > 0,
     triageQueue,
     triageIndex,
     keepByFolder,
@@ -670,6 +781,7 @@ export function useSiftStore() {
     defaultFolders,
     toasts,
     openFolder,
+    goBack,
     rescan,
     cancelScan,
     setViewMode,

@@ -13,6 +13,37 @@ interface SettingsPopoverProps {
 
 const BYTES_PER_MB = 1_048_576;
 
+function ToggleSwitch({
+  checked,
+  onChange,
+  label,
+}: {
+  checked: boolean;
+  onChange: (checked: boolean) => void;
+  label: string;
+}) {
+  return (
+    <button
+      type="button"
+      role="switch"
+      aria-checked={checked}
+      aria-label={label}
+      onClick={() => onChange(!checked)}
+      className={`relative mt-0.5 flex h-5 w-9 shrink-0 items-center rounded-full border transition-colors duration-150 ${
+        checked
+          ? 'border-[#ededed] bg-[#ededed]'
+          : 'border-white/[0.12] bg-[#141415]'
+      }`}
+    >
+      <span
+        className={`h-3.5 w-3.5 rounded-full transition-transform duration-150 ${
+          checked ? 'translate-x-[18px] bg-[#141415]' : 'translate-x-[2px] bg-[#85858b]'
+        }`}
+      />
+    </button>
+  );
+}
+
 export function SettingsPopover({ config, onUpdateSettings }: SettingsPopoverProps) {
   const [open, setOpen] = useState(false);
   const [mbDraft, setMbDraft] = useState(
@@ -62,28 +93,29 @@ export function SettingsPopover({ config, onUpdateSettings }: SettingsPopoverPro
         onClick={() => setOpen((v) => !v)}
         aria-label="Settings"
         aria-expanded={open}
-        className={`flex h-8 w-8 items-center justify-center rounded-lg border transition-colors ${
+        title="Scan settings"
+        className={`flex h-8 w-8 items-center justify-center rounded-lg border transition-colors duration-150 ${
           open
-            ? 'border-indigo-500/50 bg-indigo-500/15 text-indigo-300'
-            : 'border-zinc-800 bg-zinc-900 text-zinc-400 hover:border-zinc-700 hover:text-zinc-200'
+            ? 'active-surface border-white/[0.14] text-[#ededed]'
+            : 'border-white/[0.08] bg-[#19191b] text-[#85858b] hover:border-white/[0.14] hover:text-[#ededed]'
         }`}
       >
-        <Settings className="h-4 w-4" />
+        <Settings className="h-4 w-4" strokeWidth={1.5} />
       </button>
 
       {open && (
         <div
           role="dialog"
           aria-label="Scan settings"
-          className="absolute right-0 top-10 z-50 w-72 rounded-xl border border-zinc-800 bg-zinc-900 p-4 shadow-2xl shadow-black/60"
+          className="absolute right-0 top-10 z-50 w-72 rounded-xl border border-white/[0.10] bg-[#19191b] p-4 shadow-2xl shadow-black/60"
         >
-          <h3 className="mb-3 text-xs font-semibold text-zinc-300">Scan settings</h3>
+          <h3 className="mb-3 text-[13px] font-medium text-[#ededed]">Scan settings</h3>
 
           <div className="space-y-4">
             <div>
               <label
                 htmlFor="sift-large-threshold"
-                className="mb-1.5 block text-xs text-zinc-400"
+                className="mb-1.5 block text-xs text-[#a1a1a6]"
               >
                 Large file threshold (MB)
               </label>
@@ -102,41 +134,39 @@ export function SettingsPopover({ config, onUpdateSettings }: SettingsPopoverPro
                       setOpen(false);
                     }
                   }}
-                  className="w-24 rounded-lg border border-zinc-700 bg-zinc-950 px-2.5 py-1.5 text-xs text-zinc-100 tabular-nums outline-none focus:border-indigo-500"
+                  className="font-mono-num w-24 rounded-lg border border-white/[0.10] bg-[#141415] px-2.5 py-1.5 text-xs text-[#ededed] outline-none focus:border-[#e5a93c]/70"
                 />
-                <span className="text-xs text-zinc-500">MB (default 100)</span>
+                <span className="text-xs text-[#85858b]">MB (default 100)</span>
               </div>
             </div>
 
-            <label className="flex cursor-pointer items-start justify-between gap-3">
+            <div className="flex items-start justify-between gap-3">
               <div>
-                <div className="text-xs font-medium text-zinc-200">Include subfolders</div>
-                <div className="text-[11px] text-zinc-500">
+                <div className="text-xs font-medium text-[#ededed]">Include subfolders</div>
+                <div className="text-[11px] text-[#85858b]">
                   Scan recursively. Moves flatten into destination.
                 </div>
               </div>
-              <input
-                type="checkbox"
+              <ToggleSwitch
+                label="Include subfolders"
                 checked={config.includeSubfolders}
-                onChange={(e) => onUpdateSettings({ includeSubfolders: e.target.checked })}
-                className="mt-0.5 h-4 w-4 rounded border-zinc-600 bg-zinc-950 accent-indigo-500"
+                onChange={(checked) => onUpdateSettings({ includeSubfolders: checked })}
               />
-            </label>
+            </div>
 
-            <label className="flex cursor-pointer items-start justify-between gap-3">
+            <div className="flex items-start justify-between gap-3">
               <div>
-                <div className="text-xs font-medium text-zinc-200">Skip OS junk</div>
-                <div className="text-[11px] text-zinc-500">
+                <div className="text-xs font-medium text-[#ededed]">Skip OS junk</div>
+                <div className="text-[11px] text-[#85858b]">
                   Ignore desktop.ini, Thumbs.db, and .DS_Store.
                 </div>
               </div>
-              <input
-                type="checkbox"
+              <ToggleSwitch
+                label="Skip OS junk"
                 checked={config.skipSystemJunk}
-                onChange={(e) => onUpdateSettings({ skipSystemJunk: e.target.checked })}
-                className="mt-0.5 h-4 w-4 rounded border-zinc-600 bg-zinc-950 accent-indigo-500"
+                onChange={(checked) => onUpdateSettings({ skipSystemJunk: checked })}
               />
-            </label>
+            </div>
           </div>
         </div>
       )}

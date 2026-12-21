@@ -11,7 +11,7 @@ import {
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
-import { formatBytes, formatDate } from '../lib/format';
+import { formatBytes, formatDate, isImageExtension } from '../lib/format';
 import { getTextPreview, getZipPreview, toAssetUrl } from '../lib/tauri';
 import type { ScannedFile, TextPreview, ZipPreview } from '../types/sift';
 
@@ -24,22 +24,12 @@ export interface MediaMetadata {
 export interface PreviewCanvasProps {
   file: ScannedFile;
   releasingMedia?: boolean;
+  compact?: boolean;
   onMediaMetadata?: (meta: MediaMetadata) => void;
   onOpenFile: (path: string) => void;
   onRevealFile: (path: string) => void;
 }
 
-const IMAGE_EXTS = new Set([
-  'png',
-  'jpg',
-  'jpeg',
-  'webp',
-  'gif',
-  'bmp',
-  'ico',
-  'svg',
-  'avif',
-]);
 const VIDEO_EXTS = new Set(['mp4', 'webm', 'mov']);
 const AUDIO_EXTS = new Set(['mp3', 'wav', 'ogg', 'flac', 'm4a']);
 const TEXT_EXTS = new Set([
@@ -72,7 +62,7 @@ export function isMediaExtension(ext: string): boolean {
 
 function getPreviewKind(ext: string) {
   const lower = ext.toLowerCase();
-  if (IMAGE_EXTS.has(lower)) return 'image' as const;
+  if (isImageExtension(lower)) return 'image' as const;
   if (VIDEO_EXTS.has(lower)) return 'video' as const;
   if (AUDIO_EXTS.has(lower)) return 'audio' as const;
   if (lower === 'pdf') return 'pdf' as const;
@@ -86,11 +76,13 @@ function FallbackMetadataCard({
   onOpenFile,
   onRevealFile,
   message,
+  compact = false,
 }: {
   file: ScannedFile;
   onOpenFile: (path: string) => void;
   onRevealFile: (path: string) => void;
   message?: string;
+  compact?: boolean;
 }) {
   const extLabel = file.extension ? `.${file.extension.toLowerCase()}` : 'No extension';
   const Icon =
@@ -103,59 +95,59 @@ function FallbackMetadataCard({
           : File;
 
   return (
-    <div className="flex max-w-md flex-col items-center rounded-2xl border border-zinc-800 bg-zinc-900/80 p-8 text-center shadow-xl shadow-black/40">
-      <div className="mb-4 flex h-16 w-16 items-center justify-center rounded-2xl border border-zinc-800 bg-zinc-950 text-zinc-400">
-        <Icon className="h-8 w-8" />
+    <div
+      className={`flex w-full max-w-md flex-col items-center rounded-xl border border-white/[0.08] bg-[#19191b] text-center ${
+        compact ? 'p-5' : 'p-8'
+      }`}
+    >
+      <div className="mb-3 flex h-12 w-12 items-center justify-center rounded-xl border border-white/[0.08] bg-[#141415] text-[#85858b]">
+        <Icon className="h-6 w-6" strokeWidth={1.5} />
       </div>
-      <span className="mb-2 rounded-md bg-zinc-800 px-2 py-0.5 text-xs font-medium text-zinc-300">
+      <span className="font-mono-num mb-2 rounded bg-[#232325] px-2 py-0.5 text-[11px] text-[#a1a1a6]">
         {extLabel}
       </span>
-      <h3 className="max-w-full truncate text-base font-semibold text-zinc-100">
-        {file.name}
-      </h3>
-      <p className="mt-1 text-xs text-zinc-400">
-        {message ?? 'No inline preview available for this file type.'}
+      <h3 className="max-w-full truncate text-sm font-medium text-[#ededed]">{file.name}</h3>
+      <p className="mt-1 text-xs text-[#85858b]">
+        {message ?? 'No inline preview available for this file type'}
       </p>
 
-      <dl className="mt-5 grid w-full grid-cols-2 gap-3 rounded-xl border border-zinc-800/80 bg-zinc-950/60 p-3 text-left text-xs">
+      <dl className="mt-4 grid w-full grid-cols-2 gap-3 rounded-lg border border-white/[0.08] bg-[#141415] p-3 text-left text-xs">
         <div>
-          <dt className="text-zinc-500">Size</dt>
-          <dd className="mt-0.5 font-medium text-zinc-200 tabular-nums">
-            {formatBytes(file.sizeBytes)}
-          </dd>
+          <dt className="text-[#85858b]">Size</dt>
+          <dd className="font-mono-num mt-0.5 text-[#ededed]">{formatBytes(file.sizeBytes)}</dd>
         </div>
         <div>
-          <dt className="text-zinc-500">Modified</dt>
-          <dd className="mt-0.5 font-medium text-zinc-200 tabular-nums">
-            {formatDate(file.modifiedMs)}
-          </dd>
+          <dt className="text-[#85858b]">Modified</dt>
+          <dd className="font-mono-num mt-0.5 text-[#ededed]">{formatDate(file.modifiedMs)}</dd>
         </div>
-        <div className="col-span-2">
-          <dt className="text-zinc-500">Created</dt>
-          <dd className="mt-0.5 font-medium text-zinc-200 tabular-nums">
-            {formatDate(file.createdMs)}
-          </dd>
-        </div>
+        {!compact && (
+          <div className="col-span-2">
+            <dt className="text-[#85858b]">Created</dt>
+            <dd className="font-mono-num mt-0.5 text-[#ededed]">{formatDate(file.createdMs)}</dd>
+          </div>
+        )}
       </dl>
 
-      <div className="mt-5 flex flex-wrap items-center justify-center gap-2">
-        <button
-          type="button"
-          onClick={() => onOpenFile(file.path)}
-          className="flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3.5 py-2 text-xs font-medium text-white transition-colors hover:bg-indigo-500"
-        >
-          <ExternalLink className="h-3.5 w-3.5" />
-          Open File
-        </button>
-        <button
-          type="button"
-          onClick={() => onRevealFile(file.path)}
-          className="flex items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-800 px-3.5 py-2 text-xs font-medium text-zinc-200 transition-colors hover:bg-zinc-700"
-        >
-          <FolderSearch className="h-3.5 w-3.5" />
-          Show in Explorer
-        </button>
-      </div>
+      {!compact && (
+        <div className="mt-5 flex flex-wrap items-center justify-center gap-2">
+          <button
+            type="button"
+            onClick={() => onOpenFile(file.path)}
+            className="btn-primary flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-medium"
+          >
+            <ExternalLink className="h-3.5 w-3.5" strokeWidth={1.5} />
+            Open file
+          </button>
+          <button
+            type="button"
+            onClick={() => onRevealFile(file.path)}
+            className="flex items-center gap-1.5 rounded-lg border border-white/[0.08] bg-[#232325] px-3.5 py-2 text-xs font-medium text-[#ededed] transition-colors duration-150 hover:border-white/[0.16]"
+          >
+            <FolderSearch className="h-3.5 w-3.5 text-[#a1a1a6]" strokeWidth={1.5} />
+            Show in Explorer
+          </button>
+        </div>
+      )}
     </div>
   );
 }
@@ -163,6 +155,7 @@ function FallbackMetadataCard({
 export function PreviewCanvas({
   file,
   releasingMedia = false,
+  compact = false,
   onMediaMetadata,
   onOpenFile,
   onRevealFile,
@@ -227,18 +220,24 @@ export function PreviewCanvas({
   return (
     <section
       aria-label="File preview"
-      className="relative flex min-h-0 flex-1 flex-col overflow-hidden rounded-2xl border border-zinc-800 bg-zinc-950"
+      className={`relative flex min-h-0 flex-1 flex-col overflow-hidden bg-[#0f0f10] ${
+        compact ? '' : 'rounded-xl border border-white/[0.08]'
+      }`}
     >
       {kind === 'image' && (
-        <div className="relative flex min-h-0 flex-1 items-center justify-center overflow-auto bg-[radial-gradient(#27272a_1px,transparent_1px)] [background-size:16px_16px] p-4">
+        <div className="relative flex min-h-0 flex-1 items-center justify-center overflow-auto p-4">
           <button
             type="button"
             aria-label={zoomed ? 'Zoom out' : 'Zoom in'}
             aria-pressed={zoomed}
             onClick={() => setZoomed((z) => !z)}
-            className="absolute right-4 top-4 z-10 flex items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-900/90 px-2.5 py-1.5 text-xs font-medium text-zinc-200 backdrop-blur hover:bg-zinc-800"
+            className="absolute right-3 top-3 z-10 flex items-center gap-1.5 rounded-lg border border-white/[0.10] bg-[#19191b]/90 px-2.5 py-1.5 text-xs font-medium text-[#ededed] transition-colors duration-150 hover:bg-[#232325]"
           >
-            {zoomed ? <ZoomOut className="h-3.5 w-3.5" /> : <ZoomIn className="h-3.5 w-3.5" />}
+            {zoomed ? (
+              <ZoomOut className="h-3.5 w-3.5 text-[#a1a1a6]" strokeWidth={1.5} />
+            ) : (
+              <ZoomIn className="h-3.5 w-3.5 text-[#a1a1a6]" strokeWidth={1.5} />
+            )}
             <span>{zoomed ? 'Fit' : 'Zoom'}</span>
           </button>
           <img
@@ -253,19 +252,19 @@ export function PreviewCanvas({
             }}
             className={
               zoomed
-                ? 'max-w-none cursor-zoom-out rounded-lg shadow-2xl'
-                : 'max-h-full max-w-full cursor-zoom-in rounded-lg object-contain shadow-2xl'
+                ? 'max-w-none cursor-zoom-out rounded-lg'
+                : 'max-h-full max-w-full cursor-zoom-in rounded-lg object-contain'
             }
           />
         </div>
       )}
 
       {kind === 'video' && (
-        <div className="flex min-h-0 flex-1 items-center justify-center bg-black p-4">
+        <div className="flex min-h-0 flex-1 items-center justify-center bg-[#0a0a0b] p-4">
           {releasingMedia ? (
-            <div className="flex flex-col items-center gap-2 text-xs text-zinc-400">
-              <Loader2 className="h-5 w-5 animate-spin text-indigo-400" />
-              <span>Releasing media handle...</span>
+            <div className="flex flex-col items-center gap-2 text-xs text-[#85858b]">
+              <Loader2 className="h-5 w-5 animate-spin text-[#a1a1a6]" />
+              <span>Releasing media handle</span>
             </div>
           ) : (
             <video
@@ -288,17 +287,17 @@ export function PreviewCanvas({
       )}
 
       {kind === 'audio' && (
-        <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-5 p-8">
-          <div className="flex h-20 w-20 items-center justify-center rounded-2xl border border-zinc-800 bg-zinc-900 text-indigo-400">
-            <File className="h-9 w-9" />
+        <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-4 p-6">
+          <div className="flex h-16 w-16 items-center justify-center rounded-xl border border-white/[0.08] bg-[#19191b] text-[#a1a1a6]">
+            <File className="h-7 w-7" strokeWidth={1.5} />
           </div>
-          <div className="max-w-md truncate text-sm font-medium text-zinc-100">
+          <div className="max-w-full truncate text-sm font-medium text-[#ededed]">
             {file.name}
           </div>
           {releasingMedia ? (
-            <div className="flex items-center gap-2 text-xs text-zinc-400">
-              <Loader2 className="h-4 w-4 animate-spin text-indigo-400" />
-              <span>Releasing audio handle...</span>
+            <div className="flex items-center gap-2 text-xs text-[#85858b]">
+              <Loader2 className="h-4 w-4 animate-spin text-[#a1a1a6]" />
+              <span>Releasing audio handle</span>
             </div>
           ) : (
             <audio
@@ -320,22 +319,22 @@ export function PreviewCanvas({
 
       {kind === 'pdf' && (
         <div className="flex min-h-0 flex-1 flex-col">
-          <div className="flex shrink-0 items-center justify-between border-b border-zinc-800 bg-zinc-900/70 px-4 py-2 text-xs">
-            <span className="truncate text-zinc-400">PDF Document · {file.name}</span>
+          <div className="flex shrink-0 items-center justify-between border-b border-white/[0.08] bg-[#141415] px-4 py-2 text-xs">
+            <span className="truncate text-[#a1a1a6]">PDF · {file.name}</span>
             <button
               type="button"
               onClick={() => onOpenFile(file.path)}
-              className="ml-3 flex shrink-0 items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-800 px-2.5 py-1 text-xs font-medium text-zinc-200 hover:bg-zinc-700"
+              className="ml-3 flex shrink-0 items-center gap-1.5 rounded-md border border-white/[0.08] bg-[#19191b] px-2.5 py-1 text-xs font-medium text-[#ededed] hover:bg-[#232325]"
             >
-              <ExternalLink className="h-3.5 w-3.5" />
+              <ExternalLink className="h-3.5 w-3.5 text-[#a1a1a6]" strokeWidth={1.5} />
               Open in default app
             </button>
           </div>
-          <div className="min-h-0 flex-1 bg-zinc-900">
+          <div className="min-h-0 flex-1 bg-[#141415]">
             <iframe
               src={assetUrl}
               title={file.name}
-              className="h-full w-full border-0 bg-zinc-900"
+              className="h-full w-full border-0 bg-[#141415]"
             />
           </div>
         </div>
@@ -344,27 +343,28 @@ export function PreviewCanvas({
       {kind === 'text' && (
         <div className="flex min-h-0 flex-1 flex-col">
           {textPreview?.truncated && (
-            <div className="shrink-0 border-b border-amber-500/30 bg-amber-500/10 px-4 py-2 text-xs text-amber-200">
-              Preview truncated to the first 64 KB of {formatBytes(textPreview.totalBytes)}.
+            <div className="shrink-0 border-b border-white/[0.08] bg-[#19191b] px-4 py-2 text-xs text-[#e5a93c]">
+              Preview truncated to first 64 KB of {formatBytes(textPreview.totalBytes)}
             </div>
           )}
           <div className="min-h-0 flex-1 overflow-auto p-4">
             {loading ? (
-              <div className="flex h-full items-center justify-center gap-2 text-xs text-zinc-400">
-                <Loader2 className="h-4 w-4 animate-spin text-indigo-400" />
-                <span>Loading preview...</span>
+              <div className="flex h-full items-center justify-center gap-2 text-xs text-[#85858b]">
+                <Loader2 className="h-4 w-4 animate-spin text-[#a1a1a6]" />
+                <span>Loading preview</span>
               </div>
             ) : error ? (
               <div className="flex h-full items-center justify-center">
                 <FallbackMetadataCard
                   file={file}
+                  compact={compact}
                   onOpenFile={onOpenFile}
                   onRevealFile={onRevealFile}
                   message={`Could not load text preview: ${error}`}
                 />
               </div>
             ) : (
-              <pre className="whitespace-pre-wrap break-words font-mono text-xs leading-relaxed text-zinc-200">
+              <pre className="font-mono-num whitespace-pre-wrap break-words text-xs leading-relaxed text-[#ededed]/90">
                 {textPreview?.content ?? ''}
               </pre>
             )}
@@ -374,59 +374,60 @@ export function PreviewCanvas({
 
       {kind === 'zip' && (
         <div className="flex min-h-0 flex-1 flex-col">
-          <div className="flex shrink-0 items-center justify-between border-b border-zinc-800 bg-zinc-900/70 px-4 py-2.5 text-xs">
-            <span className="flex items-center gap-2 font-medium text-zinc-200">
-              <Archive className="h-4 w-4 text-sky-400" />
-              ZIP Archive Contents
+          <div className="flex shrink-0 items-center justify-between border-b border-white/[0.08] bg-[#141415] px-4 py-2 text-xs">
+            <span className="flex items-center gap-2 font-medium text-[#ededed]">
+              <Archive className="h-3.5 w-3.5 text-[#85858b]" strokeWidth={1.5} />
+              Archive contents
             </span>
             {zipPreview && (
-              <span className="text-zinc-400 tabular-nums">
+              <span className="font-mono-num text-[#85858b]">
                 {zipPreview.truncated
-                  ? `Showing first ${zipPreview.entries.length} of ${zipPreview.totalEntries} entries (truncated)`
+                  ? `${zipPreview.entries.length} of ${zipPreview.totalEntries} (truncated)`
                   : `${zipPreview.totalEntries} ${zipPreview.totalEntries === 1 ? 'entry' : 'entries'}`}
               </span>
             )}
           </div>
           <div className="min-h-0 flex-1 overflow-auto">
             {loading ? (
-              <div className="flex h-full items-center justify-center gap-2 text-xs text-zinc-400">
-                <Loader2 className="h-4 w-4 animate-spin text-indigo-400" />
-                <span>Reading archive index...</span>
+              <div className="flex h-full items-center justify-center gap-2 text-xs text-[#85858b]">
+                <Loader2 className="h-4 w-4 animate-spin text-[#a1a1a6]" />
+                <span>Reading archive index</span>
               </div>
             ) : error ? (
               <div className="flex h-full items-center justify-center p-4">
                 <FallbackMetadataCard
                   file={file}
+                  compact={compact}
                   onOpenFile={onOpenFile}
                   onRevealFile={onRevealFile}
                   message={`Could not read ZIP contents: ${error}`}
                 />
               </div>
             ) : !zipPreview || zipPreview.entries.length === 0 ? (
-              <div className="flex h-full items-center justify-center text-xs text-zinc-500">
-                Archive is empty.
+              <div className="flex h-full items-center justify-center text-xs text-[#85858b]">
+                Archive is empty
               </div>
             ) : (
-              <ul className="divide-y divide-zinc-800/60">
+              <ul className="divide-y divide-white/[0.05]">
                 {zipPreview.entries.map((entry, idx) => (
                   <li
                     key={`${entry.name}-${idx}`}
-                    className="flex items-center justify-between gap-3 px-4 py-2 text-xs"
+                    className="flex items-center justify-between gap-3 px-4 py-1.5 text-xs"
                   >
                     <div className="flex min-w-0 items-center gap-2">
                       {entry.isDir ? (
-                        <Folder className="h-3.5 w-3.5 shrink-0 text-amber-400" />
+                        <Folder className="h-3.5 w-3.5 shrink-0 text-[#a1a1a6]" strokeWidth={1.5} />
                       ) : (
-                        <File className="h-3.5 w-3.5 shrink-0 text-zinc-500" />
+                        <File className="h-3.5 w-3.5 shrink-0 text-[#85858b]" strokeWidth={1.5} />
                       )}
-                      <span className="truncate font-mono text-zinc-200">{entry.name}</span>
+                      <span className="truncate font-mono text-[11.5px] text-[#ededed]">
+                        {entry.name}
+                      </span>
                       {entry.isDir && (
-                        <span className="shrink-0 rounded bg-zinc-800 px-1.5 py-0.5 text-[10px] font-medium text-zinc-400">
-                          DIR
-                        </span>
+                        <span className="shrink-0 text-[10px] text-[#85858b]">dir</span>
                       )}
                     </div>
-                    <span className="shrink-0 text-zinc-400 tabular-nums">
+                    <span className="font-mono-num shrink-0 text-[#85858b]">
                       {entry.isDir ? '—' : formatBytes(entry.uncompressedBytes)}
                     </span>
                   </li>
@@ -441,6 +442,7 @@ export function PreviewCanvas({
         <div className="flex min-h-0 flex-1 items-center justify-center p-6">
           <FallbackMetadataCard
             file={file}
+            compact={compact}
             onOpenFile={onOpenFile}
             onRevealFile={onRevealFile}
           />

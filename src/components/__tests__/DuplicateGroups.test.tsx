@@ -6,6 +6,20 @@ import type { DuplicateGroup, ScanResult, ScannedFile } from '../../types/sift';
 import { DuplicateGroups } from '../DuplicateGroups';
 import { QuickSweep } from '../QuickSweep';
 
+vi.mock('../../lib/tauri', () => ({
+  toAssetUrl: (path: string) => `asset://localhost/${encodeURIComponent(path)}`,
+  getTextPreview: vi.fn().mockResolvedValue({
+    content: '',
+    truncated: false,
+    totalBytes: 0,
+  }),
+  getZipPreview: vi.fn().mockResolvedValue({
+    entries: [],
+    totalEntries: 0,
+    truncated: false,
+  }),
+}));
+
 function makeFile(
   path: string,
   name: string,
@@ -130,9 +144,10 @@ describe('QuickSweep multi-select', () => {
         />,
       );
 
-      // Click first row (a.txt), then Shift+Click third row (c.txt)
-      fireEvent.click(screen.getByText('a.txt'));
-      fireEvent.click(screen.getByText('c.txt'), { shiftKey: true });
+      // Click first row (a.txt) to set anchor, then Shift+Click third row (c.txt)
+      const rows = screen.getAllByRole('row');
+      fireEvent.click(rows[0]);
+      fireEvent.click(rows[2], { shiftKey: true });
 
       expect(screen.getByText('3 selected')).toBeInTheDocument();
     } finally {

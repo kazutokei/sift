@@ -9,7 +9,7 @@ export interface RapidTriageProps {
   files: ScannedFile[];
   queue: string[];
   currentIndex: number;
-  keptPaths: Set<string>;
+  keptPaths?: Set<string>;
   pinnedDestinations: PinnedDestination[];
   onKeep: (path: string) => void;
   onSkip: (path: string) => void;
@@ -166,19 +166,19 @@ export function RapidTriage({
   if (!currentFile) {
     return (
       <div className="flex flex-1 flex-col items-center justify-center gap-3 p-8 text-center">
-        <div className="flex h-14 w-14 items-center justify-center rounded-2xl bg-emerald-500/15 text-emerald-400">
-          <CheckCircle2 className="h-7 w-7" />
+        <div className="flex h-12 w-12 items-center justify-center rounded-xl border border-white/[0.08] bg-[#19191b] text-[#4cc38a]">
+          <CheckCircle2 className="h-6 w-6" strokeWidth={1.5} />
         </div>
-        <h2 className="text-lg font-semibold text-zinc-100">Queue clear</h2>
-        <p className="max-w-sm text-xs text-zinc-400">
+        <h2 className="text-lg font-medium text-[#ededed]">Queue clear</h2>
+        <p className="max-w-sm text-xs text-[#85858b]">
           Every file in this triage queue has been sorted, kept, or sent to the Recycle Bin.
         </p>
         <button
           type="button"
           onClick={onBackToSweep}
-          className="mt-2 flex items-center gap-1.5 rounded-lg bg-indigo-600 px-4 py-2 text-xs font-medium text-white hover:bg-indigo-500"
+          className="btn-primary mt-2 flex items-center gap-1.5 rounded-lg px-4 py-2 text-xs font-medium"
         >
-          <ArrowLeft className="h-3.5 w-3.5" />
+          <ArrowLeft className="h-3.5 w-3.5" strokeWidth={1.5} />
           Back to Quick Sweep
         </button>
       </div>
@@ -186,19 +186,19 @@ export function RapidTriage({
   }
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-hidden p-4">
+    <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-hidden bg-[#141415] p-4">
       {/* Sub-header navigation */}
       <div className="flex shrink-0 items-center justify-between gap-2">
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-3">
           <button
             type="button"
             onClick={onBackToSweep}
-            className="flex items-center gap-1.5 rounded-lg border border-zinc-800 bg-zinc-900 px-2.5 py-1.5 text-xs font-medium text-zinc-300 hover:border-zinc-700 hover:text-zinc-100"
+            className="flex h-8 items-center gap-1.5 rounded-lg border border-white/[0.08] bg-[#19191b] px-2.5 text-xs font-medium text-[#ededed] transition-colors duration-150 hover:border-white/[0.14] hover:bg-[#232325]"
           >
-            <ArrowLeft className="h-3.5 w-3.5" />
+            <ArrowLeft className="h-3.5 w-3.5 text-[#a1a1a6]" strokeWidth={1.5} />
             Quick Sweep
           </button>
-          <span className="text-xs text-zinc-400 tabular-nums">
+          <span className="font-mono-num text-xs text-[#85858b]">
             {clampedIndex + 1} / {effectiveQueue.length}
           </span>
         </div>
@@ -209,18 +209,18 @@ export function RapidTriage({
             aria-label="Previous file"
             disabled={effectiveQueue.length <= 1}
             onClick={onPrev}
-            className="flex h-7 w-7 items-center justify-center rounded-lg border border-zinc-800 bg-zinc-900 text-zinc-300 hover:border-zinc-700 hover:text-zinc-100 disabled:opacity-40"
+            className="flex h-8 w-8 items-center justify-center rounded-lg border border-white/[0.08] bg-[#19191b] text-[#a1a1a6] transition-colors duration-150 hover:border-white/[0.14] hover:text-[#ededed] disabled:opacity-35"
           >
-            <ChevronLeft className="h-4 w-4" />
+            <ChevronLeft className="h-4 w-4" strokeWidth={1.5} />
           </button>
           <button
             type="button"
             aria-label="Next file"
             disabled={effectiveQueue.length <= 1}
             onClick={onNext}
-            className="flex h-7 w-7 items-center justify-center rounded-lg border border-zinc-800 bg-zinc-900 text-zinc-300 hover:border-zinc-700 hover:text-zinc-100 disabled:opacity-40"
+            className="flex h-8 w-8 items-center justify-center rounded-lg border border-white/[0.08] bg-[#19191b] text-[#a1a1a6] transition-colors duration-150 hover:border-white/[0.14] hover:text-[#ededed] disabled:opacity-35"
           >
-            <ChevronRight className="h-4 w-4" />
+            <ChevronRight className="h-4 w-4" strokeWidth={1.5} />
           </button>
         </div>
       </div>

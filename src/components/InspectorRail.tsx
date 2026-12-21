@@ -106,12 +106,12 @@ export function InspectorRail({
   const hasDuration = typeof mediaMetadata?.durationSec === 'number';
 
   return (
-    <aside className="flex min-h-0 flex-col gap-4 overflow-y-auto rounded-2xl border border-zinc-800 bg-zinc-900/60 p-4">
+    <aside className="flex min-h-0 flex-col gap-4 overflow-y-auto rounded-xl border border-white/[0.08] bg-[#0f0f10] p-4">
       {/* File Name / Inline Rename */}
       <div className="space-y-2">
         {isRenaming ? (
-          <form onSubmit={handleRenameSubmit} className="space-y-1.5">
-            <label htmlFor="sift-rename-input" className="text-[11px] font-medium text-zinc-400">
+          <form onSubmit={handleRenameSubmit} className="space-y-2">
+            <label htmlFor="sift-rename-input" className="text-xs text-[#a1a1a6]">
               Rename file
             </label>
             <input
@@ -126,34 +126,34 @@ export function InspectorRail({
                   onCancelRename();
                 }
               }}
-              className="w-full rounded-lg border border-indigo-500 bg-zinc-950 px-2.5 py-1.5 text-sm text-zinc-100 outline-none"
+              className="w-full rounded-lg border border-[#e5a93c]/70 bg-[#141415] px-2.5 py-1.5 text-sm text-[#ededed] outline-none"
             />
             {renameError && (
-              <p role="alert" className="text-xs text-rose-400">
+              <p role="alert" className="text-xs text-[#e5484d]">
                 {renameError}
               </p>
             )}
             <div className="flex items-center gap-1.5">
               <button
                 type="submit"
-                className="flex items-center gap-1 rounded-md bg-indigo-600 px-2.5 py-1 text-xs font-medium text-white hover:bg-indigo-500"
+                className="btn-primary flex items-center gap-1 rounded-md px-2.5 py-1 text-xs font-medium"
               >
-                <Check className="h-3 w-3" />
+                <Check className="h-3 w-3" strokeWidth={2} />
                 Save
               </button>
               <button
                 type="button"
                 onClick={onCancelRename}
-                className="flex items-center gap-1 rounded-md border border-zinc-700 bg-zinc-800 px-2.5 py-1 text-xs text-zinc-300 hover:bg-zinc-700"
+                className="flex items-center gap-1 rounded-md border border-white/[0.08] bg-[#19191b] px-2.5 py-1 text-xs text-[#a1a1a6] hover:text-[#ededed]"
               >
-                <X className="h-3 w-3" />
+                <X className="h-3 w-3" strokeWidth={1.5} />
                 Cancel
               </button>
             </div>
           </form>
         ) : (
           <div className="flex items-start justify-between gap-2">
-            <h2 className="min-w-0 break-words text-base font-semibold leading-snug text-zinc-100">
+            <h2 className="min-w-0 break-words text-[15px] font-medium leading-snug text-[#ededed]">
               {file.name}
             </h2>
             <button
@@ -161,27 +161,27 @@ export function InspectorRail({
               onClick={onStartRename}
               disabled={disabled}
               title="Rename file (R)"
-              className="flex shrink-0 items-center gap-1 rounded-lg border border-zinc-800 bg-zinc-950 px-2 py-1 text-xs font-medium text-zinc-300 hover:border-zinc-700 hover:text-zinc-100 disabled:opacity-40"
+              className="flex shrink-0 items-center gap-1.5 rounded-lg border border-white/[0.08] bg-[#19191b] px-2 py-1 text-xs text-[#a1a1a6] transition-colors duration-150 hover:border-white/[0.14] hover:text-[#ededed] disabled:opacity-40"
             >
-              <Pencil className="h-3 w-3" />
-              <kbd className="text-[10px] text-zinc-500">R</kbd>
+              <Pencil className="h-3 w-3" strokeWidth={1.5} />
+              <kbd className="keycap">R</kbd>
             </button>
           </div>
         )}
 
-        <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
-          <span className="rounded bg-zinc-800 px-1.5 py-0.5 font-medium text-zinc-300">
-            {CATEGORY_LABELS[file.category]}
-          </span>
+        <div className="flex flex-wrap items-center gap-2 text-xs text-[#85858b]">
+          <span>{CATEGORY_LABELS[file.category]}</span>
           {file.extension && (
-            <span className="rounded bg-zinc-800/80 px-1.5 py-0.5 font-mono text-zinc-400">
-              .{file.extension.toLowerCase()}
-            </span>
+            <>
+              <span aria-hidden="true">·</span>
+              <span className="font-mono-num">.{file.extension.toLowerCase()}</span>
+            </>
           )}
           {file.isLarge && (
-            <span className="rounded bg-orange-500/15 px-1.5 py-0.5 font-medium text-orange-300">
-              Large
-            </span>
+            <>
+              <span aria-hidden="true">·</span>
+              <span className="text-[#e5a93c]">Large</span>
+            </>
           )}
         </div>
       </div>
@@ -191,107 +191,97 @@ export function InspectorRail({
         <button
           type="button"
           onClick={() => onOpenFile(file.path)}
-          className="flex items-center justify-center gap-1.5 rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 text-xs font-medium text-zinc-200 hover:border-zinc-700 hover:bg-zinc-800"
+          className="flex h-8 items-center justify-center gap-1.5 rounded-lg border border-white/[0.08] bg-[#19191b] px-2.5 text-xs font-medium text-[#ededed] transition-colors duration-150 hover:border-white/[0.14] hover:bg-[#232325]"
         >
-          <ExternalLink className="h-3.5 w-3.5 text-zinc-400" />
-          Open File
+          <ExternalLink className="h-3.5 w-3.5 text-[#85858b]" strokeWidth={1.5} />
+          Open file
         </button>
         <button
           type="button"
           onClick={() => onRevealFile(file.path)}
-          className="flex items-center justify-center gap-1.5 rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 text-xs font-medium text-zinc-200 hover:border-zinc-700 hover:bg-zinc-800"
+          className="flex h-8 items-center justify-center gap-1.5 rounded-lg border border-white/[0.08] bg-[#19191b] px-2.5 text-xs font-medium text-[#ededed] transition-colors duration-150 hover:border-white/[0.14] hover:bg-[#232325]"
         >
-          <FolderSearch className="h-3.5 w-3.5 text-zinc-400" />
+          <FolderSearch className="h-3.5 w-3.5 text-[#85858b]" strokeWidth={1.5} />
           Explorer
         </button>
       </div>
 
       {/* Metadata */}
-      <dl className="grid grid-cols-2 gap-2.5 rounded-xl border border-zinc-800/80 bg-zinc-950/60 p-3 text-xs">
+      <dl className="grid grid-cols-2 gap-3 rounded-lg border border-white/[0.08] bg-[#141415] p-3 text-xs">
         <div>
-          <dt className="text-zinc-500">Size</dt>
-          <dd className="mt-0.5 font-medium text-zinc-200 tabular-nums">
-            {formatBytes(file.sizeBytes)}
-          </dd>
+          <dt className="text-[#85858b]">Size</dt>
+          <dd className="font-mono-num mt-0.5 text-[#ededed]">{formatBytes(file.sizeBytes)}</dd>
         </div>
         {hasDimensions && (
           <div>
-            <dt className="text-zinc-500">Dimensions</dt>
-            <dd className="mt-0.5 font-medium text-zinc-200 tabular-nums">
+            <dt className="text-[#85858b]">Dimensions</dt>
+            <dd className="font-mono-num mt-0.5 text-[#ededed]">
               {mediaMetadata.width} × {mediaMetadata.height}
             </dd>
           </div>
         )}
         {hasDuration && (
           <div>
-            <dt className="text-zinc-500">Duration</dt>
-            <dd className="mt-0.5 font-medium text-zinc-200 tabular-nums">
+            <dt className="text-[#85858b]">Duration</dt>
+            <dd className="font-mono-num mt-0.5 text-[#ededed]">
               {formatDuration(mediaMetadata.durationSec ?? 0)}
             </dd>
           </div>
         )}
         <div>
-          <dt className="text-zinc-500">Modified</dt>
-          <dd className="mt-0.5 font-medium text-zinc-200 tabular-nums">
-            {formatDate(file.modifiedMs)}
-          </dd>
+          <dt className="text-[#85858b]">Modified</dt>
+          <dd className="font-mono-num mt-0.5 text-[#ededed]">{formatDate(file.modifiedMs)}</dd>
         </div>
         <div>
-          <dt className="text-zinc-500">Created</dt>
-          <dd className="mt-0.5 font-medium text-zinc-200 tabular-nums">
-            {formatDate(file.createdMs)}
-          </dd>
+          <dt className="text-[#85858b]">Created</dt>
+          <dd className="font-mono-num mt-0.5 text-[#ededed]">{formatDate(file.createdMs)}</dd>
         </div>
         <div className="col-span-2">
-          <dt className="text-zinc-500">Path</dt>
-          <dd className="mt-0.5 break-all font-mono text-[11px] text-zinc-400">{file.path}</dd>
+          <dt className="text-[#85858b]">Path</dt>
+          <dd className="font-mono-num mt-0.5 break-all text-[11px] text-[#a1a1a6]">{file.path}</dd>
         </div>
       </dl>
 
       {/* Pinned Destinations (1-9) */}
       <div className="flex flex-1 flex-col gap-2">
         <div className="flex items-center justify-between">
-          <h3 className="text-xs font-semibold text-zinc-300">
-            Pinned Destinations
-          </h3>
+          <h3 className="text-xs font-medium text-[#85858b]">Pinned destinations</h3>
           {pinnedDestinations.length < 9 && (
             <button
               type="button"
               onClick={onAddDestination}
-              className="flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] font-medium text-indigo-400 hover:bg-indigo-500/10 hover:text-indigo-300"
+              className="flex items-center gap-1 rounded-md px-1.5 py-0.5 text-xs text-[#a1a1a6] transition-colors duration-150 hover:bg-[#19191b] hover:text-[#ededed]"
             >
-              <Plus className="h-3 w-3" />
-              Add Destination
+              <Plus className="h-3.5 w-3.5" strokeWidth={1.5} />
+              Add
             </button>
           )}
         </div>
 
         {pinnedDestinations.length === 0 ? (
-          <div className="rounded-xl border border-dashed border-zinc-800 bg-zinc-950/40 p-3 text-center text-xs text-zinc-500">
-            Pin up to 9 folders to move files with keys 1–9.
+          <div className="rounded-lg border border-dashed border-white/[0.10] bg-[#141415] p-3 text-center text-xs text-[#85858b]">
+            Pin up to 9 folders to move files with keys 1–9
           </div>
         ) : (
-          <div className="space-y-1.5">
+          <div className="space-y-1">
             {pinnedDestinations.map((dest, idx) => (
               <div
                 key={dest.id}
-                className="flex items-center gap-1 rounded-lg border border-zinc-800 bg-zinc-950/70 p-1"
+                className="flex items-center gap-1 rounded-lg border border-white/[0.08] bg-[#19191b] p-1"
               >
                 <button
                   type="button"
                   disabled={disabled}
                   onClick={() => onMoveToSlot(idx)}
-                  className="flex min-w-0 flex-1 items-center gap-2 rounded-md px-2 py-1.5 text-left transition-colors hover:bg-zinc-800 disabled:opacity-40"
+                  className="flex min-w-0 flex-1 items-center gap-2 rounded-md px-2 py-1.5 text-left transition-colors duration-150 hover:bg-[#232325] disabled:opacity-40"
                 >
-                  <kbd className="flex h-5 w-5 shrink-0 items-center justify-center rounded bg-zinc-800 text-[10px] font-semibold text-zinc-300 tabular-nums">
-                    {idx + 1}
-                  </kbd>
-                  <FolderInput className="h-3.5 w-3.5 shrink-0 text-indigo-400" />
+                  <kbd className="keycap shrink-0">{idx + 1}</kbd>
+                  <FolderInput className="h-3.5 w-3.5 shrink-0 text-[#85858b]" strokeWidth={1.5} />
                   <div className="min-w-0 flex-1">
-                    <div className="truncate text-xs font-medium text-zinc-100">
+                    <div className="truncate text-xs font-medium text-[#ededed]">
                       {dest.label}
                     </div>
-                    <div className="truncate text-[10px] text-zinc-500">{dest.path}</div>
+                    <div className="truncate text-[11px] text-[#85858b]">{dest.path}</div>
                   </div>
                 </button>
                 <div className="flex shrink-0 items-center">
@@ -300,26 +290,26 @@ export function InspectorRail({
                     aria-label={`Move ${dest.label} up`}
                     disabled={idx === 0}
                     onClick={() => movePin(idx, -1)}
-                    className="rounded p-1 text-zinc-500 hover:bg-zinc-800 hover:text-zinc-200 disabled:opacity-30"
+                    className="rounded p-1 text-[#85858b] hover:bg-[#232325] hover:text-[#ededed] disabled:opacity-30"
                   >
-                    <ArrowUp className="h-3 w-3" />
+                    <ArrowUp className="h-3 w-3" strokeWidth={1.5} />
                   </button>
                   <button
                     type="button"
                     aria-label={`Move ${dest.label} down`}
                     disabled={idx === pinnedDestinations.length - 1}
                     onClick={() => movePin(idx, 1)}
-                    className="rounded p-1 text-zinc-500 hover:bg-zinc-800 hover:text-zinc-200 disabled:opacity-30"
+                    className="rounded p-1 text-[#85858b] hover:bg-[#232325] hover:text-[#ededed] disabled:opacity-30"
                   >
-                    <ArrowDown className="h-3 w-3" />
+                    <ArrowDown className="h-3 w-3" strokeWidth={1.5} />
                   </button>
                   <button
                     type="button"
                     aria-label={`Remove ${dest.label}`}
                     onClick={() => onRemoveDestination(dest.id)}
-                    className="rounded p-1 text-zinc-500 hover:bg-rose-500/15 hover:text-rose-400"
+                    className="rounded p-1 text-[#85858b] hover:bg-[#e5484d]/15 hover:text-[#e5484d]"
                   >
-                    <X className="h-3 w-3" />
+                    <X className="h-3 w-3" strokeWidth={1.5} />
                   </button>
                 </div>
               </div>
@@ -329,44 +319,44 @@ export function InspectorRail({
       </div>
 
       {/* Primary Triage Actions */}
-      <div className="grid shrink-0 grid-cols-3 gap-2 border-t border-zinc-800 pt-3">
+      <div className="grid shrink-0 grid-cols-3 gap-2 border-t border-white/[0.08] pt-3">
         <button
           type="button"
           disabled={disabled}
           onClick={onKeep}
-          className="flex flex-col items-center justify-center gap-0.5 rounded-xl border border-emerald-500/30 bg-emerald-500/15 px-2 py-2.5 text-xs font-semibold text-emerald-300 transition-colors hover:bg-emerald-500/25 disabled:opacity-40"
+          className="flex flex-col items-center justify-center gap-1 rounded-lg border border-[#4cc38a]/25 bg-[#4cc38a]/10 px-2 py-2.5 text-xs font-medium text-[#4cc38a] transition-colors duration-150 hover:bg-[#4cc38a]/20 disabled:opacity-40"
         >
           <span className="flex items-center gap-1">
-            <Check className="h-3.5 w-3.5" />
+            <Check className="h-3.5 w-3.5" strokeWidth={1.5} />
             Keep
           </span>
-          <kbd className="text-[10px] font-normal text-emerald-300/70">K</kbd>
+          <kbd className="keycap">K</kbd>
         </button>
 
         <button
           type="button"
           disabled={disabled}
           onClick={onSkip}
-          className="flex flex-col items-center justify-center gap-0.5 rounded-xl border border-zinc-700 bg-zinc-800 px-2 py-2.5 text-xs font-semibold text-zinc-200 transition-colors hover:bg-zinc-700 disabled:opacity-40"
+          className="flex flex-col items-center justify-center gap-1 rounded-lg border border-white/[0.08] bg-[#19191b] px-2 py-2.5 text-xs font-medium text-[#ededed] transition-colors duration-150 hover:border-white/[0.14] hover:bg-[#232325] disabled:opacity-40"
         >
           <span className="flex items-center gap-1">
-            <SkipForward className="h-3.5 w-3.5" />
+            <SkipForward className="h-3.5 w-3.5 text-[#a1a1a6]" strokeWidth={1.5} />
             Skip
           </span>
-          <kbd className="text-[10px] font-normal text-zinc-400">S</kbd>
+          <kbd className="keycap">S</kbd>
         </button>
 
         <button
           type="button"
           disabled={disabled}
           onClick={onTrash}
-          className="flex flex-col items-center justify-center gap-0.5 rounded-xl border border-rose-500/30 bg-rose-500/15 px-2 py-2.5 text-xs font-semibold text-rose-300 transition-colors hover:bg-rose-500/25 disabled:opacity-40"
+          className="flex flex-col items-center justify-center gap-1 rounded-lg border border-[#e5484d]/25 bg-[#e5484d]/10 px-2 py-2.5 text-xs font-medium text-[#e5484d] transition-colors duration-150 hover:bg-[#e5484d]/20 disabled:opacity-40"
         >
           <span className="flex items-center gap-1">
-            <Trash2 className="h-3.5 w-3.5" />
+            <Trash2 className="h-3.5 w-3.5" strokeWidth={1.5} />
             Trash
           </span>
-          <kbd className="text-[10px] font-normal text-rose-300/70">Del</kbd>
+          <kbd className="keycap">Del</kbd>
         </button>
       </div>
     </aside>
