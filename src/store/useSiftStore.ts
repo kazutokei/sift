@@ -175,6 +175,7 @@ export function useSiftStore() {
   const [config, setConfig] = useState<AppConfig>(DEFAULT_CONFIG);
   const [configLoaded, setConfigLoaded] = useState(false);
   const [showOnboarding, setShowOnboarding] = useState(false);
+  const [onboardingStep, setOnboardingStep] = useState<1 | 2>(1);
   const [defaultFolders, setDefaultFolders] = useState<DefaultFolders>({
     downloads: null,
     desktop: null,
@@ -903,7 +904,8 @@ export function useSiftStore() {
     }
   }, [persistConfig]);
 
-  const reopenOnboarding = useCallback(() => {
+  const reopenOnboarding = useCallback((step: 1 | 2 = 1) => {
+    setOnboardingStep(step);
     setShowOnboarding(true);
   }, []);
 
@@ -938,6 +940,7 @@ export function useSiftStore() {
     config,
     configLoaded,
     showOnboarding,
+    onboardingStep,
     defaultFolders,
     activity,
     toasts,

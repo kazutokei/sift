@@ -16,6 +16,8 @@ import type { AccessCheckResult, DefaultFolders } from '../types/sift';
 interface WelcomeSetupProps {
   defaultFolders: DefaultFolders;
   isRevisit: boolean;
+  initialStep?: 1 | 2;
+  initialFolder?: string | null;
   onTestFolderAccess: (folderPath: string) => Promise<AccessCheckResult>;
   onPickFolder: () => Promise<string | null>;
   onComplete: () => Promise<void> | void;
@@ -25,16 +27,19 @@ interface WelcomeSetupProps {
 export function WelcomeSetup({
   defaultFolders,
   isRevisit,
+  initialStep = 1,
+  initialFolder,
   onTestFolderAccess,
   onPickFolder,
   onComplete,
   onClose,
 }: WelcomeSetupProps) {
-  const [step, setStep] = useState<1 | 2>(1);
+  const [step, setStep] = useState<1 | 2>(initialStep);
   const [docTab, setDocTab] = useState<'privacy' | 'terms'>('privacy');
-  const [accepted, setAccepted] = useState(isRevisit);
+  const [avTab, setAvTab] = useState<'avast' | 'defender'>('avast');
+  const [accepted, setAccepted] = useState(isRevisit || initialStep === 2);
   const [testFolder, setTestFolder] = useState(
-    defaultFolders.downloads ?? defaultFolders.desktop ?? defaultFolders.documents ?? '',
+    initialFolder ?? defaultFolders.downloads ?? defaultFolders.desktop ?? defaultFolders.documents ?? '',
   );
   const [testing, setTesting] = useState(false);
   const [checkResult, setCheckResult] = useState<AccessCheckResult | null>(null);
@@ -370,33 +375,99 @@ export function WelcomeSetup({
                   </div>
 
                   {!checkResult.ok && checkResult.exePath && (
-                    <div className="space-y-2 border-t border-white/[0.08] pt-3">
-                      <div className="text-[11px] text-[#a1a1a6]">
-                        Allow this executable in your antivirus Ransomware Shield (for example:
-                        Avast → Protection → Ransomware Shield → Blocked & Allowed apps → Allow
-                        app):
+                    <div className="space-y-3 border-t border-white/[0.08] pt-3">
+                      <div className="space-y-1.5">
+                        <div className="text-[11px] font-medium text-[#ededed]">
+                          1. Copy Sift&apos;s app path
+                        </div>
+                        <div className="flex items-center gap-2 rounded-lg border border-white/[0.08] bg-[#141415] px-2.5 py-2">
+                          <code className="font-mono-num min-w-0 flex-1 truncate text-[11px] text-[#ededed]">
+                            {checkResult.exePath}
+                          </code>
+                          <button
+                            type="button"
+                            onClick={() => void handleCopyExe()}
+                            className="flex shrink-0 items-center gap-1 rounded border border-white/[0.10] bg-[#232325] px-2 py-1 text-[11px] text-[#ededed] hover:border-white/[0.18]"
+                          >
+                            {copied ? (
+                              <>
+                                <Check className="h-3 w-3 text-[#4cc38a]" strokeWidth={2} />
+                                Copied
+                              </>
+                            ) : (
+                              <>
+                                <Copy className="h-3 w-3 text-[#a1a1a6]" strokeWidth={1.5} />
+                                Copy path
+                              </>
+                            )}
+                          </button>
+                        </div>
                       </div>
-                      <div className="flex items-center gap-2 rounded-lg border border-white/[0.08] bg-[#141415] px-2.5 py-2">
-                        <code className="font-mono-num min-w-0 flex-1 truncate text-[11px] text-[#ededed]">
-                          {checkResult.exePath}
-                        </code>
-                        <button
-                          type="button"
-                          onClick={() => void handleCopyExe()}
-                          className="flex shrink-0 items-center gap-1 rounded border border-white/[0.10] bg-[#232325] px-2 py-1 text-[11px] text-[#ededed] hover:border-white/[0.18]"
-                        >
-                          {copied ? (
-                            <>
-                              <Check className="h-3 w-3 text-[#4cc38a]" strokeWidth={2} />
-                              Copied
-                            </>
-                          ) : (
-                            <>
-                              <Copy className="h-3 w-3 text-[#a1a1a6]" strokeWidth={1.5} />
-                              Copy path
-                            </>
-                          )}
-                        </button>
+
+                      <div className="space-y-2">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-[11px] font-medium text-[#ededed]">
+                            2. Allow Sift in your security app
+                          </span>
+                          <div className="flex items-center rounded-md border border-white/[0.08] bg-[#141415] p-0.5 text-[11px]">
+                            <button
+                              type="button"
+                              onClick={() => setAvTab('avast')}
+                              className={`rounded px-2 py-0.5 font-medium transition-colors ${
+                                avTab === 'avast'
+                                  ? 'active-surface text-[#ededed]'
+                                  : 'text-[#85858b] hover:text-[#a1a1a6]'
+                              }`}
+                            >
+                              Avast / AVG
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setAvTab('defender')}
+                              className={`rounded px-2 py-0.5 font-medium transition-colors ${
+                                avTab === 'defender'
+                                  ? 'active-surface text-[#ededed]'
+                                  : 'text-[#85858b] hover:text-[#a1a1a6]'
+                              }`}
+                            >
+                              Windows Security
+                            </button>
+                          </div>
+                        </div>
+
+                        {avTab === 'avast' ? (
+                          <ol className="list-decimal space-y-1 pl-4 text-[11px] leading-relaxed text-[#a1a1a6]">
+                            <li>
+                              Open Avast / AVG → <span className="text-[#ededed]">Menu → Settings → General → Blocked &amp; Allowed apps</span>.
+                            </li>
+                            <li>
+                              Click <span className="text-[#ededed]">+ Allow app</span> → <span className="text-[#ededed]">Select app path</span>.
+                            </li>
+                            <li>
+                              Click the <span className="text-[#ededed]">File name</span> box at the bottom, press <span className="text-[#ededed]">Ctrl+V</span> to paste the copied path, and click <span className="text-[#ededed]">Open</span>.
+                            </li>
+                          </ol>
+                        ) : (
+                          <ol className="list-decimal space-y-1 pl-4 text-[11px] leading-relaxed text-[#a1a1a6]">
+                            <li>
+                              Open <span className="text-[#ededed]">Windows Security → Virus &amp; threat protection → Ransomware protection</span>.
+                            </li>
+                            <li>
+                              Click <span className="text-[#ededed]">Allow an app through Controlled folder access → + Add an allowed app → Browse all apps</span>.
+                            </li>
+                            <li>
+                              Click the <span className="text-[#ededed]">File name</span> box at the bottom, press <span className="text-[#ededed]">Ctrl+V</span> to paste the copied path, and click <span className="text-[#ededed]">Open</span>.
+                            </li>
+                          </ol>
+                        )}
+
+                        <p className="text-[11px] text-[#85858b]">
+                          Tip: <span className="font-mono-num text-[#a1a1a6]">AppData</span> is hidden in Windows Explorer, so pasting the path into the File name box is the fastest way.
+                        </p>
+                      </div>
+
+                      <div className="text-[11px] font-medium text-[#ededed]">
+                        3. Click <span className="text-[#e5a93c]">Test again</span> above to confirm it works.
                       </div>
                     </div>
                   )}

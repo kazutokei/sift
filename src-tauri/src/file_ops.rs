@@ -521,15 +521,17 @@ fn recycle_single_item(path: &Path) -> Result<(), String> {
                             if let Err(open_err) = fs::OpenOptions::new().write(true).open(path) {
                                 if open_err.kind() == ErrorKind::PermissionDenied {
                                     return Err(
-                                        "Blocked by Windows or antivirus Ransomware Shield (os error 5). Allow sift.exe in your antivirus Protected Folders / Ransomware Shield settings."
+                                        "Blocked by Windows Security or your antivirus"
                                             .to_string(),
                                     );
                                 }
                             }
                         }
-                        return Err(format!(
-                            "Could not move to Recycle Bin ({fallback_err}; primary: {err_str})"
-                        ));
+                        let _ = (fallback_err, err_str);
+                        return Err(
+                            "Could not move to Recycle Bin — the file may be open in another app or protected by your antivirus"
+                                .to_string(),
+                        );
                     }
                 }
             }
@@ -639,9 +641,10 @@ pub fn test_folder_access(folder: &Path) -> AccessCheckResult {
             exe_path,
             blocked_by_security: blocked,
             message: if blocked {
-                "Access was blocked by Windows or antivirus Ransomware Shield.".to_string()
+                "Windows Security or your antivirus blocked Sift from modifying this folder."
+                    .to_string()
             } else {
-                format!("Could not write test file: {err}")
+                "Could not test this folder. Make sure it exists and is not read-only.".to_string()
             },
         };
     }
@@ -664,6 +667,8 @@ pub fn test_folder_access(folder: &Path) -> AccessCheckResult {
     let msg = trash_res.failed[0].message.clone();
     let lower = msg.to_ascii_lowercase();
     let blocked = lower.contains("access denied")
+        || lower.contains("blocked by")
+        || lower.contains("antivirus")
         || lower.contains("0x80270021")
         || lower.contains("0x78")
         || lower.contains("permission");
@@ -673,7 +678,8 @@ pub fn test_folder_access(folder: &Path) -> AccessCheckResult {
         exe_path,
         blocked_by_security: blocked,
         message: if blocked {
-            "Access was blocked by Windows or antivirus Ransomware Shield.".to_string()
+            "Windows Security or your antivirus blocked Sift from recycling files in this folder."
+                .to_string()
         } else {
             msg
         },

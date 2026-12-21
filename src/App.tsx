@@ -94,6 +94,8 @@ function App() {
       <WelcomeSetup
         defaultFolders={store.defaultFolders}
         isRevisit={store.config.onboardingCompleted}
+        initialStep={store.onboardingStep}
+        initialFolder={store.activeFolder}
         onTestFolderAccess={store.testFolderAccess}
         onPickFolder={() => store.pickFolder('Choose a folder to test')}
         onComplete={() => void store.completeOnboarding()}
@@ -124,7 +126,7 @@ function App() {
         onUndo={() => void store.undoLast()}
         onUpdateSettings={(partial) => void store.updateSettings(partial)}
         onClearRecent={() => void store.clearRecentFolders()}
-        onOpenSetup={store.reopenOnboarding}
+        onOpenSetup={() => store.reopenOnboarding(1)}
       />
 
       <main className="flex min-h-0 flex-1 flex-col overflow-hidden">
@@ -277,7 +279,13 @@ function App() {
           className="pointer-events-none fixed bottom-4 left-1/2 z-50 flex w-fit max-w-lg -translate-x-1/2 flex-col items-center gap-2 px-4"
         >
           {store.toasts.map((toast) => {
-            const isTrashToast = toast.message.toLowerCase().includes('recycle bin');
+            const lowerMsg = toast.message.toLowerCase();
+            const isTrashToast = lowerMsg.includes('recycle bin') && toast.variant !== 'error';
+            const isSecurityToast =
+              toast.variant === 'error' &&
+              (lowerMsg.includes('antivirus') ||
+                lowerMsg.includes('windows security') ||
+                lowerMsg.includes('blocked'));
             const toneClass =
               toast.variant === 'error'
                 ? 'border-[#e5484d]/35 bg-[#19191b] text-[#ededed]'
@@ -301,6 +309,18 @@ function App() {
                   >
                     <Trash2 className="h-3 w-3" strokeWidth={1.5} />
                     Recycle Bin
+                  </button>
+                )}
+                {isSecurityToast && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      store.dismissToast(toast.id);
+                      store.reopenOnboarding(2);
+                    }}
+                    className="shrink-0 font-medium text-[#e5a93c] hover:underline"
+                  >
+                    How to fix
                   </button>
                 )}
                 <button

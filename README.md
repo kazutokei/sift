@@ -46,6 +46,24 @@ Both screenshots show the Sift interface with sample data.
 3. In PowerShell, run `Get-FileHash -Algorithm SHA256 .\installer.msi` using the downloaded filename. Compare the result with the entry for that file before running the installer.
 4. Complete setup and use the folder access check on a local folder. Reopen it from **Settings → Privacy, terms & access check**.
 
+## Troubleshooting
+
+### Windows SmartScreen says "Windows protected your PC"
+Because Sift is currently unsigned, Windows SmartScreen may show a warning the first time you run the installer. Verify the file's SHA-256 checksum against `SHA256SUMS.txt` first, then click **More info → Run anyway**.
+
+### "Blocked by Windows Security or your antivirus" when recycling or moving files
+Antivirus Ransomware Shield (Avast, AVG) or Windows **Controlled folder access** can block new desktop apps from modifying files in folders like **Downloads**, **Documents**, or **Pictures**.
+
+1. In Sift, click **How to fix** on the notification (or open **Settings → Privacy, terms & access check**), run **Test access**, and click **Copy path** to copy `sift.exe`'s location (typically `%LOCALAPPDATA%\Sift\sift.exe`).
+2. Allow that path in your security app:
+   - **Avast / AVG:** **Menu → Settings → General → Blocked & Allowed apps → + Allow app → Select app path**.
+   - **Windows Security:** **Virus & threat protection → Ransomware protection → Allow an app through Controlled folder access → + Add an allowed app → Browse all apps**.
+3. **Tip (`AppData` is hidden):** In the file picker dialog, click the **File name** box at the bottom, press **Ctrl+V** to paste the copied path, and click **Open**.
+4. Return to Sift and click **Test again** to confirm access works.
+
+### A file won't move or recycle
+Close any program that currently has the file open (such as a PDF viewer, Word, or media player) and try again. Recycled files can always be restored from **Recycled → Open Recycle Bin** in Sift's top bar.
+
 ## Build from source
 
 Use Windows with Git, Node.js 22.x (tested with 22.23.5), npm, stable Rust with the MSVC toolchain, Visual Studio 2022 Build Tools with Desktop development with C++, the Windows SDK and WebView2 Runtime.
