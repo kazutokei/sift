@@ -26,6 +26,7 @@ function makeFile(overrides: Partial<ScannedFile> & { path: string; name: string
     createdMs: 1_700_000_000_000,
     category: 'mediaAssets',
     isLarge: false,
+    isStale: false,
     ...overrides,
   };
 }
@@ -69,6 +70,9 @@ describe('QuickSweep live preview', () => {
         ],
         largeCount: 0,
         largeBytes: 0,
+        staleCount: 0,
+        staleBytes: 0,
+        emptyFolders: [],
         duplicates: [],
         duplicateReclaimableBytes: 0,
         skippedErrors: 0,

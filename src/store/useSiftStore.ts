@@ -12,6 +12,7 @@ import type {
   ScanProgress,
   ScanResult,
   ScannedFile,
+  SortRule,
   ToastItem,
   UndoItem,
   UndoStatus,
@@ -24,6 +25,8 @@ const DEFAULT_CONFIG: AppConfig = {
   largeFileThresholdBytes: 104_857_600,
   includeSubfolders: false,
   skipSystemJunk: true,
+  staleDaysThreshold: 90,
+  rules: [],
 };
 
 const MAX_RECENT_FOLDERS = 8;
@@ -46,6 +49,8 @@ function summarizeFiles(files: ScannedFile[]): {
   bucketSummaries: BucketSummary[];
   largeCount: number;
   largeBytes: number;
+  staleCount: number;
+  staleBytes: number;
 } {
   const counts = new Map<FileCategory, number>();
   const totals = new Map<FileCategory, number>();
@@ -56,12 +61,18 @@ function summarizeFiles(files: ScannedFile[]): {
 
   let largeCount = 0;
   let largeBytes = 0;
+  let staleCount = 0;
+  let staleBytes = 0;
   for (const file of files) {
     counts.set(file.category, (counts.get(file.category) ?? 0) + 1);
     totals.set(file.category, (totals.get(file.category) ?? 0) + file.sizeBytes);
     if (file.isLarge) {
       largeCount += 1;
       largeBytes += file.sizeBytes;
+    }
+    if (file.isStale) {
+      staleCount += 1;
+      staleBytes += file.sizeBytes;
     }
   }
 
@@ -71,7 +82,7 @@ function summarizeFiles(files: ScannedFile[]): {
     totalBytes: totals.get(category) ?? 0,
   }));
 
-  return { bucketSummaries, largeCount, largeBytes };
+  return { bucketSummaries, largeCount, largeBytes, staleCount, staleBytes };
 }
 
 function removePathsFromScanResult(
@@ -80,7 +91,7 @@ function removePathsFromScanResult(
 ): ScanResult | null {
   if (!prev || removedPaths.size === 0) return prev;
   const files = prev.files.filter((f) => !removedPaths.has(f.path));
-  const { bucketSummaries, largeCount, largeBytes } = summarizeFiles(files);
+  const { bucketSummaries, largeCount, largeBytes, staleCount, staleBytes } = summarizeFiles(files);
 
   const duplicates: DuplicateGroup[] = prev.duplicates
     .map((group) => {
@@ -102,6 +113,8 @@ function removePathsFromScanResult(
     bucketSummaries,
     largeCount,
     largeBytes,
+    staleCount,
+    staleBytes,
     duplicates,
     duplicateReclaimableBytes,
   };
@@ -310,6 +323,7 @@ export function useSiftStore() {
           includeSubfolders: cfg.includeSubfolders,
           skipSystemJunk: cfg.skipSystemJunk,
           largeFileThresholdBytes: cfg.largeFileThresholdBytes,
+          staleDaysThreshold: cfg.staleDaysThreshold,
         });
         if (requestId !== scanRequestIdRef.current) return result;
         setScanResult(result);
@@ -704,7 +718,10 @@ export function useSiftStore() {
       partial: Partial<
         Pick<
           AppConfig,
-          'largeFileThresholdBytes' | 'includeSubfolders' | 'skipSystemJunk'
+          | 'largeFileThresholdBytes'
+          | 'staleDaysThreshold'
+          | 'includeSubfolders'
+          | 'skipSystemJunk'
         >
       >,
     ) => {
@@ -716,6 +733,79 @@ export function useSiftStore() {
       }
     },
     [persistConfig, runScan],
+  );
+
+  const trashEmptyFolders = useCallback(
+    async (paths: string[]) => {
+      if (paths.length === 0) return null;
+      try {
+        const result = await tauri.trashFiles(paths);
+        const removed = new Set<string>(result.trashed);
+        for (const err of result.failed) {
+          if (err.notFound) removed.add(err.path);
+        }
+        if (removed.size > 0) {
+          setScanResult((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  emptyFolders: prev.emptyFolders.filter((f) => !removed.has(f.path)),
+                }
+              : prev,
+          );
+        }
+        if (result.trashed.length > 0) {
+          const n = result.trashed.length;
+          pushToast(
+            `Moved ${n} empty ${n === 1 ? 'folder' : 'folders'} to the Recycle Bin.`,
+            'success',
+          );
+        }
+        if (result.failed.length > 0) {
+          const first = result.failed[0];
+          pushToast(`${first.message}: ${getFolderName(first.path)}`, 'error');
+        }
+        return result;
+      } catch (err) {
+        pushToast(`Trash failed: ${errorToMessage(err)}`, 'error');
+        return null;
+      }
+    },
+    [pushToast],
+  );
+
+  const addRule = useCallback(
+    async (rule: Omit<SortRule, 'id'>) => {
+      const prev = configRef.current;
+      const nextRule: SortRule = {
+        ...rule,
+        id: `rule-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+      };
+      await persistConfig({ ...prev, rules: [...prev.rules, nextRule] });
+    },
+    [persistConfig],
+  );
+
+  const updateRule = useCallback(
+    async (rule: SortRule) => {
+      const prev = configRef.current;
+      await persistConfig({
+        ...prev,
+        rules: prev.rules.map((r) => (r.id === rule.id ? rule : r)),
+      });
+    },
+    [persistConfig],
+  );
+
+  const deleteRule = useCallback(
+    async (id: string) => {
+      const prev = configRef.current;
+      await persistConfig({
+        ...prev,
+        rules: prev.rules.filter((r) => r.id !== id),
+      });
+    },
+    [persistConfig],
   );
 
   const addPinnedDestination = useCallback(
@@ -794,9 +884,13 @@ export function useSiftStore() {
     moveFiles,
     renameFile,
     trashFiles,
+    trashEmptyFolders,
     undoLast,
     startTriageWith,
     updateSettings,
+    addRule,
+    updateRule,
+    deleteRule,
     addPinnedDestination,
     removePinnedDestination,
     reorderPinnedDestinations,

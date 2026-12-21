@@ -234,11 +234,16 @@ function App() {
             onCancelScan={() => void store.cancelScan()}
             onMoveSelected={(paths, destDir) => store.moveFiles(paths, destDir)}
             onTrashSelected={(paths) => store.trashFiles(paths)}
+            onTrashEmptyFolders={(paths) => store.trashEmptyFolders(paths)}
             onTriageSelected={(paths) => store.startTriageWith(paths)}
             onOpenFile={handleOpenFile}
             onRevealFile={handleRevealFile}
             pinnedDestinations={store.config.pinnedDestinations}
             onPickMoveDestination={() => store.pickFolder('Move selected files to')}
+            rules={store.config.rules}
+            onAddRule={(rule) => store.addRule(rule)}
+            onUpdateRule={(rule) => store.updateRule(rule)}
+            onDeleteRule={(id) => store.deleteRule(id)}
           />
         )}
       </main>

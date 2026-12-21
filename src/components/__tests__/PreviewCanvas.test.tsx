@@ -25,6 +25,7 @@ function makeFile(name: string, ext: string, category: ScannedFile['category'] =
     createdMs: 1_700_000_000_000,
     category,
     isLarge: false,
+    isStale: false,
   };
 }
 

@@ -39,6 +39,8 @@ const defaultConfig: AppConfig = {
   largeFileThresholdBytes: 104_857_600,
   includeSubfolders: false,
   skipSystemJunk: true,
+  staleDaysThreshold: 90,
+  rules: [],
 };
 
 const defaultFolders: DefaultFolders = {
@@ -55,6 +57,7 @@ function makeFile(overrides: Partial<ScannedFile> & { path: string; name: string
     createdMs: 1_700_000_000_000,
     category: 'documents',
     isLarge: false,
+    isStale: false,
     ...overrides,
   };
 }
@@ -66,6 +69,9 @@ function makeScanResult(rootPath: string, files: ScannedFile[]): ScanResult {
     bucketSummaries: [],
     largeCount: files.filter((f) => f.isLarge).length,
     largeBytes: files.filter((f) => f.isLarge).reduce((s, f) => s + f.sizeBytes, 0),
+    staleCount: files.filter((f) => f.isStale).length,
+    staleBytes: files.filter((f) => f.isStale).reduce((s, f) => s + f.sizeBytes, 0),
+    emptyFolders: [],
     duplicates: [],
     duplicateReclaimableBytes: 0,
     skippedErrors: 0,

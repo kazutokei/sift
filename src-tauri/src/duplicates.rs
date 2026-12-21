@@ -289,6 +289,7 @@ mod tests {
             created_ms: modified_ms,
             category: FileCategory::Other,
             is_large: false,
+            is_stale: false,
         }
     }
 

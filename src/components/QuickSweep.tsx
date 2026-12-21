@@ -4,6 +4,7 @@ import {
   Archive,
   Check,
   CheckCircle2,
+  Clock,
   Copy,
   ExternalLink,
   Eye,
@@ -11,11 +12,13 @@ import {
   FileText,
   FolderInput,
   FolderSearch,
+  FolderX,
   HardDrive,
   Image as ImageIcon,
   Layers,
   Loader2,
   Package,
+  SlidersHorizontal,
   Trash2,
   X,
 } from 'lucide-react';
@@ -37,9 +40,12 @@ import type {
   ScanResult,
   ScannedFile,
   SortKey,
+  SortRule,
 } from '../types/sift';
 import { DuplicateGroups } from './DuplicateGroups';
+import { EmptyFoldersView } from './EmptyFoldersView';
 import { isMediaExtension, PreviewCanvas } from './PreviewCanvas';
+import { SmartRulesPanel } from './SmartRulesPanel';
 
 interface QuickSweepProps {
   scanResult: ScanResult | null;
@@ -51,11 +57,16 @@ interface QuickSweepProps {
   onCancelScan: () => void;
   onMoveSelected: (paths: string[], destDir: string) => Promise<unknown> | void;
   onTrashSelected: (paths: string[]) => Promise<unknown> | void;
+  onTrashEmptyFolders?: (paths: string[]) => Promise<unknown> | void;
   onTriageSelected: (paths: string[]) => void;
   onOpenFile: (path: string) => void;
   onRevealFile: (path: string) => void;
   pinnedDestinations: PinnedDestination[];
   onPickMoveDestination: () => Promise<string | null> | string | null | void;
+  rules?: SortRule[];
+  onAddRule?: (rule: Omit<SortRule, 'id'>) => Promise<void> | void;
+  onUpdateRule?: (rule: SortRule) => Promise<void> | void;
+  onDeleteRule?: (id: string) => Promise<void> | void;
 }
 
 const CATEGORY_ICONS: Record<FileCategory, typeof File> = {
@@ -107,6 +118,21 @@ function getBucketCountAndBytes(
       bytes: scanResult.largeBytes,
     };
   }
+  if (bucket === 'stale') {
+    return {
+      count: scanResult.staleCount,
+      bytes: scanResult.staleBytes,
+    };
+  }
+  if (bucket === 'emptyFolders') {
+    return {
+      count: scanResult.emptyFolders.length,
+      bytes: 0,
+    };
+  }
+  if (bucket === 'rules') {
+    return { count: 0, bytes: 0 };
+  }
   const summary = scanResult.bucketSummaries.find((s) => s.category === bucket);
   return {
     count: summary?.count ?? 0,
@@ -130,11 +156,16 @@ export function QuickSweep({
   onCancelScan,
   onMoveSelected,
   onTrashSelected,
+  onTrashEmptyFolders,
   onTriageSelected,
   onOpenFile,
   onRevealFile,
   pinnedDestinations,
   onPickMoveDestination,
+  rules = [],
+  onAddRule,
+  onUpdateRule,
+  onDeleteRule,
 }: QuickSweepProps) {
   const [sortKey, setSortKey] = useState<SortKey>('newest');
   const [selectedPaths, setSelectedPaths] = useState<Set<string>>(new Set());
@@ -199,13 +230,22 @@ export function QuickSweep({
   }, [scanResult]);
 
   const filteredFiles = useMemo(() => {
-    if (!scanResult || activeBucket === 'duplicates') return [];
+    if (
+      !scanResult ||
+      activeBucket === 'duplicates' ||
+      activeBucket === 'emptyFolders' ||
+      activeBucket === 'rules'
+    ) {
+      return [];
+    }
     const base =
       activeBucket === 'all'
         ? scanResult.files
         : activeBucket === 'large'
           ? scanResult.files.filter((f) => f.isLarge)
-          : scanResult.files.filter((f) => f.category === activeBucket);
+          : activeBucket === 'stale'
+            ? scanResult.files.filter((f) => f.isStale)
+            : scanResult.files.filter((f) => f.category === activeBucket);
     return sortFiles(base, sortKey);
   }, [scanResult, activeBucket, sortKey]);
 
@@ -405,6 +445,26 @@ export function QuickSweep({
       icon: HardDrive,
       ...getBucketCountAndBytes(scanResult, 'large'),
     },
+    {
+      id: 'stale',
+      label: 'Old files',
+      icon: Clock,
+      ...getBucketCountAndBytes(scanResult, 'stale'),
+    },
+    {
+      id: 'emptyFolders',
+      label: 'Empty folders',
+      icon: FolderX,
+      count: scanResult.emptyFolders.length,
+      bytes: 0,
+    },
+    {
+      id: 'rules',
+      label: 'Smart rules',
+      icon: SlidersHorizontal,
+      count: rules.length,
+      bytes: 0,
+    },
   ];
 
   const categoryNav: { id: BucketFilter; label: string; icon: typeof File; count: number; bytes: number }[] = [
@@ -420,8 +480,19 @@ export function QuickSweep({
     scanProgress?.stage === 'partial_hash' ||
     scanProgress?.stage === 'full_hash';
 
+  const isSpecialView =
+    activeBucket === 'duplicates' ||
+    activeBucket === 'emptyFolders' ||
+    activeBucket === 'rules';
+
   const activeCount =
-    activeBucket === 'duplicates' ? scanResult.duplicates.length : filteredFiles.length;
+    activeBucket === 'duplicates'
+      ? scanResult.duplicates.length
+      : activeBucket === 'emptyFolders'
+        ? scanResult.emptyFolders.length
+        : activeBucket === 'rules'
+          ? rules.length
+          : filteredFiles.length;
 
   return (
     <div className="relative flex min-h-0 flex-1 overflow-hidden bg-[#141415]">
@@ -547,9 +618,17 @@ export function QuickSweep({
             </h2>
             <span className="font-mono-num text-xs text-[#85858b]">
               {activeCount}
-              {activeBucket === 'duplicates' ? (activeCount === 1 ? ' group' : ' groups') : ''}
+              {activeBucket === 'duplicates'
+                ? activeCount === 1
+                  ? ' group'
+                  : ' groups'
+                : activeBucket === 'rules'
+                  ? activeCount === 1
+                    ? ' rule'
+                    : ' rules'
+                  : ''}
             </span>
-            {activeBucket !== 'duplicates' && filteredFiles.length > 0 && (
+            {!isSpecialView && filteredFiles.length > 0 && (
               <button
                 type="button"
                 onClick={toggleSelectAll}
@@ -577,7 +656,7 @@ export function QuickSweep({
               <span>Hover</span>
             </button>
 
-            {activeBucket !== 'duplicates' && (
+            {!isSpecialView && (
               <select
                 aria-label="Sort files"
                 value={sortKey}
@@ -615,6 +694,33 @@ export function QuickSweep({
               onSelectPaths={(paths) => setSelectedPaths(new Set(paths))}
               onOpenFile={onOpenFile}
               onRevealFile={onRevealFile}
+            />
+          </div>
+        ) : activeBucket === 'emptyFolders' ? (
+          <div className="min-h-0 flex-1 overflow-y-auto p-4 pb-24">
+            <EmptyFoldersView
+              folders={scanResult.emptyFolders}
+              onTrashFolders={(paths) =>
+                onTrashEmptyFolders ? onTrashEmptyFolders(paths) : onTrashSelected(paths)
+              }
+              onRevealFolder={onRevealFile}
+            />
+          </div>
+        ) : activeBucket === 'rules' ? (
+          <div className="min-h-0 flex-1 overflow-y-auto p-4 pb-24">
+            <SmartRulesPanel
+              files={scanResult.files}
+              rules={rules}
+              onAddRule={(rule) => onAddRule?.(rule)}
+              onUpdateRule={(rule) => onUpdateRule?.(rule)}
+              onDeleteRule={(id) => onDeleteRule?.(id)}
+              onPickFolder={onPickMoveDestination}
+              onMoveFiles={onMoveSelected}
+              onTrashFiles={onTrashSelected}
+              onPreviewFile={(p) => {
+                clearHoverTimer();
+                setPreviewedPath(p);
+              }}
             />
           </div>
         ) : filteredFiles.length === 0 ? (

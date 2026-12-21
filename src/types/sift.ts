@@ -14,12 +14,36 @@ export interface ScannedFile {
   createdMs: number;
   category: FileCategory;
   isLarge: boolean;
+  isStale: boolean;
 }
 
 export interface ScanOptions {
   includeSubfolders: boolean;
   skipSystemJunk: boolean;
   largeFileThresholdBytes: number;
+  staleDaysThreshold: number;
+}
+
+export interface EmptyFolder {
+  path: string;
+  name: string;
+  modifiedMs: number;
+}
+
+export type RuleAction =
+  | { type: 'moveTo'; destDir: string }
+  | { type: 'trash' };
+
+export interface SortRule {
+  id: string;
+  name: string;
+  enabled: boolean;
+  matchExtensions: string[];
+  matchNameContains: string | null;
+  matchCategory: FileCategory | null;
+  minSizeBytes: number | null;
+  minAgeDays: number | null;
+  action: RuleAction;
 }
 
 export interface BucketSummary {
@@ -41,6 +65,9 @@ export interface ScanResult {
   bucketSummaries: BucketSummary[];
   largeCount: number;
   largeBytes: number;
+  staleCount: number;
+  staleBytes: number;
+  emptyFolders: EmptyFolder[];
   duplicates: DuplicateGroup[];
   duplicateReclaimableBytes: number;
   skippedErrors: number;
@@ -64,6 +91,8 @@ export interface AppConfig {
   largeFileThresholdBytes: number;
   includeSubfolders: boolean;
   skipSystemJunk: boolean;
+  staleDaysThreshold: number;
+  rules: SortRule[];
 }
 
 export interface DefaultFolders {
@@ -131,7 +160,14 @@ export interface TrashResult {
 
 export type ViewMode = 'quickSweep' | 'rapidTriage';
 
-export type BucketFilter = 'all' | 'duplicates' | 'large' | FileCategory;
+export type BucketFilter =
+  | 'all'
+  | 'duplicates'
+  | 'large'
+  | 'stale'
+  | 'emptyFolders'
+  | 'rules'
+  | FileCategory;
 
 export type SortKey = 'newest' | 'oldest' | 'largest' | 'name';
 

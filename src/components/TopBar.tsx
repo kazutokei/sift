@@ -30,7 +30,13 @@ interface TopBarProps {
   onUndo: () => void;
   onUpdateSettings: (
     partial: Partial<
-      Pick<AppConfig, 'largeFileThresholdBytes' | 'includeSubfolders' | 'skipSystemJunk'>
+      Pick<
+        AppConfig,
+        | 'largeFileThresholdBytes'
+        | 'staleDaysThreshold'
+        | 'includeSubfolders'
+        | 'skipSystemJunk'
+      >
     >,
   ) => void;
 }

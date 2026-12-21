@@ -35,6 +35,7 @@ function makeFile(
     createdMs: modifiedMs,
     category: 'documents',
     isLarge: false,
+    isStale: false,
   };
 }
 
@@ -120,6 +121,9 @@ describe('QuickSweep multi-select', () => {
         ],
         largeCount: 0,
         largeBytes: 0,
+        staleCount: 0,
+        staleBytes: 0,
+        emptyFolders: [],
         duplicates: [],
         duplicateReclaimableBytes: 0,
         skippedErrors: 0,

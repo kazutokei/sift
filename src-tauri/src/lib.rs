@@ -132,7 +132,13 @@ async fn start_scan(
             },
         )?;
 
-        let (bucket_summaries, large_count, large_bytes) = scanner::summarize_buckets(&files);
+        let (bucket_summaries, large_count, large_bytes, stale_count, stale_bytes) =
+            scanner::summarize_scan(&files);
+        let empty_folders = scanner::find_empty_folders(
+            std::path::Path::new(&root_path),
+            options.skip_system_junk,
+            &cancel_for_task,
+        )?;
         let duplicate_list =
             duplicates::find_duplicates(&files, &cancel_for_task, |stage, current, total| {
                 throttler.emit(stage, current, total);
@@ -148,6 +154,9 @@ async fn start_scan(
             bucket_summaries,
             large_count,
             large_bytes,
+            stale_count,
+            stale_bytes,
+            empty_folders,
             duplicates: duplicate_list,
             duplicate_reclaimable_bytes,
             skipped_errors,

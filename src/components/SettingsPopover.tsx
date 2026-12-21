@@ -6,7 +6,13 @@ interface SettingsPopoverProps {
   config: AppConfig;
   onUpdateSettings: (
     partial: Partial<
-      Pick<AppConfig, 'largeFileThresholdBytes' | 'includeSubfolders' | 'skipSystemJunk'>
+      Pick<
+        AppConfig,
+        | 'largeFileThresholdBytes'
+        | 'staleDaysThreshold'
+        | 'includeSubfolders'
+        | 'skipSystemJunk'
+      >
     >,
   ) => void;
 }
@@ -49,11 +55,16 @@ export function SettingsPopover({ config, onUpdateSettings }: SettingsPopoverPro
   const [mbDraft, setMbDraft] = useState(
     String(Math.max(1, Math.round(config.largeFileThresholdBytes / BYTES_PER_MB))),
   );
+  const [daysDraft, setDaysDraft] = useState(String(Math.max(1, config.staleDaysThreshold)));
   const containerRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     setMbDraft(String(Math.max(1, Math.round(config.largeFileThresholdBytes / BYTES_PER_MB))));
   }, [config.largeFileThresholdBytes]);
+
+  useEffect(() => {
+    setDaysDraft(String(Math.max(1, config.staleDaysThreshold)));
+  }, [config.staleDaysThreshold]);
 
   useEffect(() => {
     if (!open) return;
@@ -83,6 +94,18 @@ export function SettingsPopover({ config, onUpdateSettings }: SettingsPopoverPro
     const bytes = clamped * BYTES_PER_MB;
     if (bytes !== config.largeFileThresholdBytes) {
       onUpdateSettings({ largeFileThresholdBytes: bytes });
+    }
+  };
+
+  const commitDays = () => {
+    const parsed = Number.parseInt(daysDraft, 10);
+    if (!Number.isFinite(parsed) || parsed < 1) {
+      setDaysDraft(String(Math.max(1, config.staleDaysThreshold)));
+      return;
+    }
+    const clamped = Math.min(parsed, 3650);
+    if (clamped !== config.staleDaysThreshold) {
+      onUpdateSettings({ staleDaysThreshold: clamped });
     }
   };
 
@@ -137,6 +160,34 @@ export function SettingsPopover({ config, onUpdateSettings }: SettingsPopoverPro
                   className="font-mono-num w-24 rounded-lg border border-white/[0.10] bg-[#141415] px-2.5 py-1.5 text-xs text-[#ededed] outline-none focus:border-[#e5a93c]/70"
                 />
                 <span className="text-xs text-[#85858b]">MB (default 100)</span>
+              </div>
+            </div>
+
+            <div>
+              <label
+                htmlFor="sift-stale-days"
+                className="mb-1.5 block text-xs text-[#a1a1a6]"
+              >
+                Old file threshold (days)
+              </label>
+              <div className="flex items-center gap-2">
+                <input
+                  id="sift-stale-days"
+                  type="number"
+                  min={1}
+                  max={3650}
+                  value={daysDraft}
+                  onChange={(e) => setDaysDraft(e.target.value)}
+                  onBlur={commitDays}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      commitDays();
+                      setOpen(false);
+                    }
+                  }}
+                  className="font-mono-num w-24 rounded-lg border border-white/[0.10] bg-[#141415] px-2.5 py-1.5 text-xs text-[#ededed] outline-none focus:border-[#e5a93c]/70"
+                />
+                <span className="text-xs text-[#85858b]">days (default 90)</span>
               </div>
             </div>
 

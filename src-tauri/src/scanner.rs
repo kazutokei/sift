@@ -14,6 +14,12 @@ pub enum FileCategory {
     Other,
 }
 
+const MS_PER_DAY: i64 = 86_400_000;
+
+fn default_stale_days() -> u32 {
+    90
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ScannedFile {
@@ -25,6 +31,8 @@ pub struct ScannedFile {
     pub created_ms: i64,
     pub category: FileCategory,
     pub is_large: bool,
+    #[serde(default)]
+    pub is_stale: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -33,6 +41,16 @@ pub struct ScanOptions {
     pub include_subfolders: bool,
     pub skip_system_junk: bool,
     pub large_file_threshold_bytes: u64,
+    #[serde(default = "default_stale_days")]
+    pub stale_days_threshold: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EmptyFolder {
+    pub path: String,
+    pub name: String,
+    pub modified_ms: i64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -53,6 +71,9 @@ pub struct ScanResult {
     pub bucket_summaries: Vec<BucketSummary>,
     pub large_count: u64,
     pub large_bytes: u64,
+    pub stale_count: u64,
+    pub stale_bytes: u64,
+    pub empty_folders: Vec<EmptyFolder>,
     pub duplicates: Vec<DuplicateGroup>,
     pub duplicate_reclaimable_bytes: u64,
     pub skipped_errors: u64,
@@ -94,11 +115,13 @@ pub fn classify_extension(file_name: &str, ext: &str) -> FileCategory {
     }
 }
 
-pub fn summarize_buckets(files: &[ScannedFile]) -> (Vec<BucketSummary>, u64, u64) {
+pub fn summarize_scan(files: &[ScannedFile]) -> (Vec<BucketSummary>, u64, u64, u64, u64) {
     let mut counts = [0u64; 5];
     let mut totals = [0u64; 5];
     let mut large_count = 0u64;
     let mut large_bytes = 0u64;
+    let mut stale_count = 0u64;
+    let mut stale_bytes = 0u64;
 
     for file in files {
         let idx = match file.category {
@@ -115,6 +138,10 @@ pub fn summarize_buckets(files: &[ScannedFile]) -> (Vec<BucketSummary>, u64, u64
             large_count += 1;
             large_bytes += file.size_bytes;
         }
+        if file.is_stale {
+            stale_count += 1;
+            stale_bytes += file.size_bytes;
+        }
     }
 
     let summaries = ALL_CATEGORIES
@@ -127,7 +154,142 @@ pub fn summarize_buckets(files: &[ScannedFile]) -> (Vec<BucketSummary>, u64, u64
         })
         .collect();
 
+    (summaries, large_count, large_bytes, stale_count, stale_bytes)
+}
+
+#[cfg(test)]
+pub fn summarize_buckets(files: &[ScannedFile]) -> (Vec<BucketSummary>, u64, u64) {
+    let (summaries, large_count, large_bytes, _, _) = summarize_scan(files);
     (summaries, large_count, large_bytes)
+}
+
+fn check_dir_empty(
+    dir: &Path,
+    skip_system_junk: bool,
+    cancel: &AtomicBool,
+    out_empty_roots: &mut Vec<EmptyFolder>,
+) -> Result<bool, String> {
+    if cancel.load(Ordering::Relaxed) {
+        return Err("cancelled".to_string());
+    }
+
+    let entries = match std::fs::read_dir(dir) {
+        Ok(e) => e,
+        Err(_) => return Ok(false),
+    };
+
+    let mut has_non_empty_item = false;
+    let mut child_empty_folders = Vec::new();
+
+    for entry_res in entries {
+        if cancel.load(Ordering::Relaxed) {
+            return Err("cancelled".to_string());
+        }
+        let entry = match entry_res {
+            Ok(e) => e,
+            Err(_) => {
+                has_non_empty_item = true;
+                continue;
+            }
+        };
+        let file_type = match entry.file_type() {
+            Ok(ft) => ft,
+            Err(_) => {
+                has_non_empty_item = true;
+                continue;
+            }
+        };
+        if file_type.is_symlink() {
+            has_non_empty_item = true;
+            continue;
+        }
+        if file_type.is_dir() {
+            let sub_path = entry.path();
+            let sub_empty = check_dir_empty(&sub_path, skip_system_junk, cancel, &mut child_empty_folders)?;
+            if sub_empty {
+                let modified_ms = entry
+                    .metadata()
+                    .map(|m| system_time_to_ms(m.modified()))
+                    .unwrap_or(0);
+                child_empty_folders.push(EmptyFolder {
+                    path: sub_path.to_string_lossy().into_owned(),
+                    name: entry.file_name().to_string_lossy().into_owned(),
+                    modified_ms,
+                });
+            } else {
+                has_non_empty_item = true;
+            }
+        } else {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if !(skip_system_junk && is_system_junk(&name)) {
+                has_non_empty_item = true;
+            }
+        }
+    }
+
+    if !has_non_empty_item {
+        // Parent itself is empty; drop nested empty child folders so only top-most empty folder is reported.
+        Ok(true)
+    } else {
+        out_empty_roots.extend(child_empty_folders);
+        Ok(false)
+    }
+}
+
+pub fn find_empty_folders(
+    root: &Path,
+    skip_system_junk: bool,
+    cancel: &AtomicBool,
+) -> Result<Vec<EmptyFolder>, String> {
+    if cancel.load(Ordering::Relaxed) {
+        return Err("cancelled".to_string());
+    }
+    if !root.is_dir() {
+        return Ok(Vec::new());
+    }
+
+    let entries = match std::fs::read_dir(root) {
+        Ok(e) => e,
+        Err(_) => return Ok(Vec::new()),
+    };
+
+    let mut result = Vec::new();
+    for entry_res in entries {
+        if cancel.load(Ordering::Relaxed) {
+            return Err("cancelled".to_string());
+        }
+        let entry = match entry_res {
+            Ok(e) => e,
+            Err(_) => continue,
+        };
+        let file_type = match entry.file_type() {
+            Ok(ft) => ft,
+            Err(_) => continue,
+        };
+        if !file_type.is_dir() || file_type.is_symlink() {
+            continue;
+        }
+
+        let sub_path = entry.path();
+        let mut nested_empty = Vec::new();
+        let is_empty = check_dir_empty(&sub_path, skip_system_junk, cancel, &mut nested_empty)?;
+        if is_empty {
+            let modified_ms = entry
+                .metadata()
+                .map(|m| system_time_to_ms(m.modified()))
+                .unwrap_or(0);
+            result.push(EmptyFolder {
+                path: sub_path.to_string_lossy().into_owned(),
+                name: entry.file_name().to_string_lossy().into_owned(),
+                modified_ms,
+            });
+        } else {
+            result.extend(nested_empty);
+        }
+    }
+
+    result.sort_by(|a, b| a.path.cmp(&b.path));
+    Ok(result)
 }
 
 fn system_time_to_ms(time: std::io::Result<SystemTime>) -> i64 {
@@ -164,6 +326,12 @@ pub fn scan_folder(
 
     let mut files = Vec::new();
     let mut skipped_errors = 0u64;
+    let now_ms = system_time_to_ms(Ok(SystemTime::now()));
+    let stale_cutoff_ms = if options.stale_days_threshold > 0 {
+        now_ms.saturating_sub(i64::from(options.stale_days_threshold).saturating_mul(MS_PER_DAY))
+    } else {
+        i64::MAX
+    };
 
     for entry_res in WalkDir::new(root).follow_links(false).max_depth(max_depth) {
         if cancel.load(Ordering::Relaxed) {
@@ -207,6 +375,7 @@ pub fn scan_folder(
             .to_ascii_lowercase();
         let category = classify_extension(&name, &extension);
         let is_large = size_bytes >= options.large_file_threshold_bytes;
+        let is_stale = options.stale_days_threshold > 0 && modified_ms > 0 && modified_ms <= stale_cutoff_ms;
 
         files.push(ScannedFile {
             path: entry.path().to_string_lossy().into_owned(),
@@ -217,6 +386,7 @@ pub fn scan_folder(
             created_ms,
             category,
             is_large,
+            is_stale,
         });
 
         on_progress(files.len() as u64);
@@ -301,6 +471,7 @@ mod tests {
             include_subfolders: false,
             skip_system_junk: true,
             large_file_threshold_bytes: 100,
+            stale_days_threshold: 90,
         };
         let (files, skipped) = scan_folder(dir.path(), &skip_opts, &cancel, |_| {}).unwrap();
         assert_eq!(skipped, 0);
@@ -311,6 +482,7 @@ mod tests {
             include_subfolders: false,
             skip_system_junk: false,
             large_file_threshold_bytes: 100,
+            stale_days_threshold: 90,
         };
         let (files_with_junk, _) = scan_folder(dir.path(), &keep_opts, &cancel, |_| {}).unwrap();
         assert_eq!(files_with_junk.len(), 4);
@@ -330,6 +502,7 @@ mod tests {
             include_subfolders: false,
             skip_system_junk: true,
             large_file_threshold_bytes: 100,
+            stale_days_threshold: 90,
         };
         let (files_top, _) = scan_folder(dir.path(), &top_only, &cancel, |_| {}).unwrap();
         assert_eq!(files_top.len(), 1);
@@ -339,6 +512,7 @@ mod tests {
             include_subfolders: true,
             skip_system_junk: true,
             large_file_threshold_bytes: 100,
+            stale_days_threshold: 90,
         };
         let (files_all, _) = scan_folder(dir.path(), &recursive, &cancel, |_| {}).unwrap();
         assert_eq!(files_all.len(), 2);
@@ -356,6 +530,7 @@ mod tests {
             include_subfolders: false,
             skip_system_junk: true,
             large_file_threshold_bytes: threshold,
+            stale_days_threshold: 90,
         };
 
         let (files, _) = scan_folder(dir.path(), &opts, &cancel, |_| {}).unwrap();
@@ -380,9 +555,58 @@ mod tests {
             include_subfolders: false,
             skip_system_junk: true,
             large_file_threshold_bytes: 100,
+            stale_days_threshold: 90,
         };
 
         let res = scan_folder(dir.path(), &opts, &cancel, |_| {});
         assert_eq!(res, Err("cancelled".to_string()));
+    }
+
+    #[test]
+    fn finds_topmost_empty_and_junk_only_folders() {
+        let dir = tempdir().unwrap();
+        let empty_nested = dir.path().join("EmptyOuter").join("EmptyInner");
+        fs::create_dir_all(&empty_nested).unwrap();
+
+        let junk_only = dir.path().join("JunkOnly");
+        fs::create_dir_all(&junk_only).unwrap();
+        fs::write(junk_only.join("Thumbs.db"), b"junk").unwrap();
+
+        let non_empty = dir.path().join("HasFiles");
+        fs::create_dir_all(non_empty.join("EmptyChild")).unwrap();
+        fs::write(non_empty.join("keep.txt"), b"hello").unwrap();
+
+        let cancel = AtomicBool::new(false);
+        let found = find_empty_folders(dir.path(), true, &cancel).unwrap();
+        let names: Vec<&str> = found.iter().map(|f| f.name.as_str()).collect();
+        assert_eq!(names, vec!["EmptyOuter", "EmptyChild", "JunkOnly"]);
+    }
+
+    #[test]
+    fn marks_stale_files_older_than_threshold() {
+        let dir = tempdir().unwrap();
+        fs::write(dir.path().join("fresh.txt"), b"new").unwrap();
+
+        let cancel = AtomicBool::new(false);
+        let opts = ScanOptions {
+            include_subfolders: false,
+            skip_system_junk: true,
+            large_file_threshold_bytes: 100,
+            stale_days_threshold: 90,
+        };
+
+        let (files, _) = scan_folder(dir.path(), &opts, &cancel, |_| {}).unwrap();
+        let fresh = files.iter().find(|f| f.name == "fresh.txt").unwrap();
+        assert!(!fresh.is_stale);
+
+        let now_ms = system_time_to_ms(Ok(SystemTime::now()));
+        let old = ScannedFile {
+            modified_ms: now_ms - 100 * MS_PER_DAY,
+            is_stale: true,
+            ..fresh.clone()
+        };
+        let (_, _, _, stale_count, stale_bytes) = summarize_scan(&[fresh.clone(), old]);
+        assert_eq!(stale_count, 1);
+        assert_eq!(stale_bytes, 3);
     }
 }

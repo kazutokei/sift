@@ -85,9 +85,12 @@ export const CATEGORY_LABELS: Record<FileCategory, string> = {
 export const BUCKET_LABELS: Record<BucketFilter, string> = {
   all: 'All files',
   duplicates: 'Exact duplicates',
+  large: 'Large files',
+  stale: 'Old files',
+  emptyFolders: 'Empty folders',
+  rules: 'Smart rules',
   installers: 'Installers',
   archives: 'Archives',
-  large: 'Large files',
   mediaAssets: 'Media & assets',
   documents: 'Documents',
   other: 'Other',

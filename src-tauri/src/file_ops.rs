@@ -410,7 +410,13 @@ pub fn trash_files(sources: &[String]) -> TrashResult {
     for src_str in sources {
         let path = Path::new(src_str);
         let size = match fs::metadata(path) {
-            Ok(meta) => meta.len(),
+            Ok(meta) => {
+                if meta.is_dir() {
+                    0
+                } else {
+                    meta.len()
+                }
+            }
             Err(e) => {
                 failed.push(FileOpError {
                     path: src_str.clone(),
