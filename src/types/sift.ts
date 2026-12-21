@@ -93,6 +93,14 @@ export interface AppConfig {
   skipSystemJunk: boolean;
   staleDaysThreshold: number;
   rules: SortRule[];
+  onboardingCompleted: boolean;
+}
+
+export interface AccessCheckResult {
+  ok: boolean;
+  exePath: string;
+  blockedBySecurity: boolean;
+  message: string;
 }
 
 export interface DefaultFolders {

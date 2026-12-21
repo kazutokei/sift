@@ -29,6 +29,7 @@ vi.mock('../../lib/tauri', () => ({
   openFile: vi.fn(),
   revealInExplorer: vi.fn(),
   openRecycleBin: vi.fn(),
+  testFolderAccess: vi.fn(),
   pickFolderDialog: vi.fn(),
   toAssetUrl: vi.fn((p: string) => `asset://${p}`),
 }));
@@ -41,6 +42,7 @@ const defaultConfig: AppConfig = {
   skipSystemJunk: true,
   staleDaysThreshold: 90,
   rules: [],
+  onboardingCompleted: true,
 };
 
 const defaultFolders: DefaultFolders = {

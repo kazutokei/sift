@@ -533,6 +533,92 @@ fn sh_recycle_file(path: &Path) -> Result<(), String> {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AccessCheckResult {
+    pub ok: bool,
+    pub exe_path: String,
+    pub blocked_by_security: bool,
+    pub message: String,
+}
+
+fn current_exe_display() -> String {
+    match std::env::current_exe() {
+        Ok(p) => {
+            let s = p.to_string_lossy().into_owned();
+            s.strip_prefix(r"\\?\").unwrap_or(&s).to_string()
+        }
+        Err(_) => String::new(),
+    }
+}
+
+/// Probes whether Sift can create a tiny temporary file inside `folder` and move it to the OS Recycle Bin.
+pub fn test_folder_access(folder: &Path) -> AccessCheckResult {
+    let exe_path = current_exe_display();
+
+    if !folder.exists() || !folder.is_dir() {
+        return AccessCheckResult {
+            ok: false,
+            exe_path,
+            blocked_by_security: false,
+            message: format!("Folder does not exist: {}", folder.display()),
+        };
+    }
+
+    let probe_name = format!(".sift-access-check-{}.tmp", std::process::id());
+    let probe_path = folder.join(probe_name);
+
+    if let Err(err) = fs::write(&probe_path, b"sift") {
+        let lower = err.to_string().to_ascii_lowercase();
+        let blocked = err.kind() == ErrorKind::PermissionDenied
+            || lower.contains("access is denied")
+            || lower.contains("permission denied");
+        return AccessCheckResult {
+            ok: false,
+            exe_path,
+            blocked_by_security: blocked,
+            message: if blocked {
+                "Access was blocked by Windows or antivirus Ransomware Shield.".to_string()
+            } else {
+                format!("Could not write test file: {err}")
+            },
+        };
+    }
+
+    let probe_str = probe_path.to_string_lossy().into_owned();
+    let trash_res = trash_files(&[probe_str]);
+
+    if trash_res.failed.is_empty() {
+        return AccessCheckResult {
+            ok: true,
+            exe_path,
+            blocked_by_security: false,
+            message: "Read, write, and Recycle Bin access verified.".to_string(),
+        };
+    }
+
+    // Best-effort cleanup of our own tiny probe file so we don't leave clutter behind.
+    let _ = fs::remove_file(&probe_path);
+
+    let msg = trash_res.failed[0].message.clone();
+    let lower = msg.to_ascii_lowercase();
+    let blocked = lower.contains("access denied")
+        || lower.contains("0x80270021")
+        || lower.contains("0x78")
+        || lower.contains("permission");
+
+    AccessCheckResult {
+        ok: false,
+        exe_path,
+        blocked_by_security: blocked,
+        message: if blocked {
+            "Access was blocked by Windows or antivirus Ransomware Shield.".to_string()
+        } else {
+            msg
+        },
+    }
+}
+
 /// Restores all items in `entry` without overwriting newly created files at original paths.
 pub fn restore_undo_entry(entry: UndoEntry) -> (Vec<UndoItem>, Vec<FileOpError>) {
     let mut restored = Vec::new();
@@ -906,5 +992,15 @@ mod tests {
         assert_eq!(trash_res.failed.len(), 1);
         assert!(trash_res.failed[0].not_found);
         assert_eq!(trash_res.failed[0].path, missing_str);
+    }
+
+    #[test]
+    fn test_folder_access_reports_missing_folder_cleanly() {
+        let dir = TempDir::new().expect("temp dir");
+        let missing = dir.path().join("nope");
+        let res = test_folder_access(&missing);
+        assert!(!res.ok);
+        assert!(!res.blocked_by_security);
+        assert!(res.message.contains("does not exist"));
     }
 }

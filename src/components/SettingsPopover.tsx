@@ -15,6 +15,7 @@ interface SettingsPopoverProps {
       >
     >,
   ) => void;
+  onOpenSetup?: () => void;
 }
 
 const BYTES_PER_MB = 1_048_576;
@@ -50,7 +51,7 @@ function ToggleSwitch({
   );
 }
 
-export function SettingsPopover({ config, onUpdateSettings }: SettingsPopoverProps) {
+export function SettingsPopover({ config, onUpdateSettings, onOpenSetup }: SettingsPopoverProps) {
   const [open, setOpen] = useState(false);
   const [mbDraft, setMbDraft] = useState(
     String(Math.max(1, Math.round(config.largeFileThresholdBytes / BYTES_PER_MB))),
@@ -218,6 +219,21 @@ export function SettingsPopover({ config, onUpdateSettings }: SettingsPopoverPro
                 onChange={(checked) => onUpdateSettings({ skipSystemJunk: checked })}
               />
             </div>
+
+            {onOpenSetup && (
+              <div className="border-t border-white/[0.08] pt-3">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setOpen(false);
+                    onOpenSetup();
+                  }}
+                  className="w-full rounded-lg border border-white/[0.08] bg-[#141415] px-2.5 py-2 text-left text-xs text-[#a1a1a6] transition-colors duration-150 hover:border-white/[0.14] hover:text-[#ededed]"
+                >
+                  Privacy, terms & access check
+                </button>
+              </div>
+            )}
           </div>
         </div>
       )}

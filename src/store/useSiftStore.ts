@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { getFolderName, normalizeFolderKey } from '../lib/format';
 import * as tauri from '../lib/tauri';
 import type {
+  AccessCheckResult,
   AppConfig,
   BucketFilter,
   BucketSummary,
@@ -27,6 +28,7 @@ const DEFAULT_CONFIG: AppConfig = {
   skipSystemJunk: true,
   staleDaysThreshold: 90,
   rules: [],
+  onboardingCompleted: false,
 };
 
 const MAX_RECENT_FOLDERS = 8;
@@ -171,6 +173,8 @@ export function useSiftStore() {
   const [reclaimedBytes, setReclaimedBytes] = useState(0);
   const [undoStatus, setUndoStatus] = useState<UndoStatus>({ count: 0, latestLabel: null });
   const [config, setConfig] = useState<AppConfig>(DEFAULT_CONFIG);
+  const [configLoaded, setConfigLoaded] = useState(false);
+  const [showOnboarding, setShowOnboarding] = useState(false);
   const [defaultFolders, setDefaultFolders] = useState<DefaultFolders>({
     downloads: null,
     desktop: null,
@@ -272,6 +276,8 @@ export function useSiftStore() {
       if (!active) return;
       setConfig(loadedConfig);
       configRef.current = loadedConfig;
+      setConfigLoaded(true);
+      setShowOnboarding(!loadedConfig.onboardingCompleted);
       setDefaultFolders(defaults);
       setUndoStatus(status);
     });
@@ -852,6 +858,31 @@ export function useSiftStore() {
     [persistConfig],
   );
 
+  const completeOnboarding = useCallback(async () => {
+    setShowOnboarding(false);
+    const prev = configRef.current;
+    if (!prev.onboardingCompleted) {
+      await persistConfig({ ...prev, onboardingCompleted: true });
+    }
+  }, [persistConfig]);
+
+  const reopenOnboarding = useCallback(() => {
+    setShowOnboarding(true);
+  }, []);
+
+  const testFolderAccess = useCallback(async (folderPath: string): Promise<AccessCheckResult> => {
+    try {
+      return await tauri.testFolderAccess(folderPath);
+    } catch (err) {
+      return {
+        ok: false,
+        exePath: '',
+        blockedBySecurity: false,
+        message: errorToMessage(err),
+      };
+    }
+  }, []);
+
   return {
     activeFolder,
     scanResult,
@@ -868,8 +899,13 @@ export function useSiftStore() {
     reclaimedBytes,
     undoStatus,
     config,
+    configLoaded,
+    showOnboarding,
     defaultFolders,
     toasts,
+    completeOnboarding,
+    reopenOnboarding,
+    testFolderAccess,
     openFolder,
     goBack,
     rescan,

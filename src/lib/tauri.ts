@@ -2,6 +2,7 @@ import { convertFileSrc, invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import { open } from '@tauri-apps/plugin-dialog';
 import type {
+  AccessCheckResult,
   AppConfig,
   DefaultFolders,
   FileOpResult,
@@ -90,6 +91,10 @@ export function revealInExplorer(path: string): Promise<void> {
 
 export function openRecycleBin(): Promise<void> {
   return invoke<void>('open_recycle_bin');
+}
+
+export function testFolderAccess(folderPath: string): Promise<AccessCheckResult> {
+  return invoke<AccessCheckResult>('test_folder_access', { folderPath });
 }
 
 export async function pickFolderDialog(title = 'Choose a folder'): Promise<string | null> {

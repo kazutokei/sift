@@ -319,6 +319,20 @@ fn open_recycle_bin() -> Result<(), String> {
     file_ops::open_recycle_bin()
 }
 
+#[tauri::command]
+async fn test_folder_access(folder_path: String) -> file_ops::AccessCheckResult {
+    tauri::async_runtime::spawn_blocking(move || {
+        file_ops::test_folder_access(std::path::Path::new(&folder_path))
+    })
+    .await
+    .unwrap_or_else(|e| file_ops::AccessCheckResult {
+        ok: false,
+        exe_path: String::new(),
+        blocked_by_security: false,
+        message: format!("Access check task failed: {e}"),
+    })
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -341,7 +355,8 @@ pub fn run() {
             get_undo_status,
             open_file,
             reveal_in_explorer,
-            open_recycle_bin
+            open_recycle_bin,
+            test_folder_access
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

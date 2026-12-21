@@ -72,6 +72,8 @@ pub struct AppConfig {
     pub stale_days_threshold: u32,
     #[serde(default)]
     pub rules: Vec<SortRule>,
+    #[serde(default)]
+    pub onboarding_completed: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -92,6 +94,7 @@ impl Default for AppConfig {
             skip_system_junk: true,
             stale_days_threshold: DEFAULT_STALE_DAYS_THRESHOLD,
             rules: Vec::new(),
+            onboarding_completed: false,
         }
     }
 }
@@ -147,6 +150,7 @@ mod tests {
         assert!(cfg.skip_system_junk);
         assert_eq!(cfg.stale_days_threshold, 90);
         assert!(cfg.rules.is_empty());
+        assert!(!cfg.onboarding_completed);
         assert!(cfg.pinned_destinations.is_empty());
         assert!(cfg.recent_folders.is_empty());
     }
@@ -174,6 +178,7 @@ mod tests {
         assert!(!loaded.skip_system_junk);
         assert_eq!(loaded.stale_days_threshold, 90);
         assert!(loaded.rules.is_empty());
+        assert!(!loaded.onboarding_completed);
     }
 
     #[test]
@@ -210,6 +215,7 @@ mod tests {
                 min_age_days: Some(30),
                 action: RuleAction::Trash,
             }],
+            onboarding_completed: true,
         };
 
         save_config(&path, &cfg).expect("save_config should succeed");

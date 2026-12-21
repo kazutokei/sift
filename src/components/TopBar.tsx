@@ -39,6 +39,7 @@ interface TopBarProps {
       >
     >,
   ) => void;
+  onOpenSetup?: () => void;
 }
 
 export function TopBar({
@@ -58,6 +59,7 @@ export function TopBar({
   onViewModeChange,
   onUndo,
   onUpdateSettings,
+  onOpenSetup,
 }: TopBarProps) {
   const [menuOpen, setMenuOpen] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
@@ -293,7 +295,11 @@ export function TopBar({
           )}
         </button>
 
-        <SettingsPopover config={config} onUpdateSettings={onUpdateSettings} />
+        <SettingsPopover
+          config={config}
+          onUpdateSettings={onUpdateSettings}
+          onOpenSetup={onOpenSetup}
+        />
       </div>
     </header>
   );

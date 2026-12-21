@@ -3,6 +3,7 @@ import { FolderOpen, Loader2, Trash2, X } from 'lucide-react';
 import { QuickSweep } from './components/QuickSweep';
 import { RapidTriage } from './components/RapidTriage';
 import { TopBar } from './components/TopBar';
+import { WelcomeSetup } from './components/WelcomeSetup';
 import { isEditableTarget } from './hooks/useTriageShortcuts';
 import { getFolderName } from './lib/format';
 import * as tauri from './lib/tauri';
@@ -84,6 +85,23 @@ function App() {
 
   const showEmptyState = !store.activeFolder && !store.scanResult && !store.isScanning;
 
+  if (!store.configLoaded) {
+    return <div className="h-screen bg-[#141415]" />;
+  }
+
+  if (store.showOnboarding) {
+    return (
+      <WelcomeSetup
+        defaultFolders={store.defaultFolders}
+        isRevisit={store.config.onboardingCompleted}
+        onTestFolderAccess={store.testFolderAccess}
+        onPickFolder={() => store.pickFolder('Choose a folder to test')}
+        onComplete={() => void store.completeOnboarding()}
+        onClose={() => void store.completeOnboarding()}
+      />
+    );
+  }
+
   return (
     <div className="flex h-screen flex-col overflow-hidden bg-[#141415] text-[#ededed]">
       <TopBar
@@ -103,6 +121,7 @@ function App() {
         onViewModeChange={handleViewModeChange}
         onUndo={() => void store.undoLast()}
         onUpdateSettings={(partial) => void store.updateSettings(partial)}
+        onOpenSetup={store.reopenOnboarding}
       />
 
       <main className="flex min-h-0 flex-1 flex-col overflow-hidden">
