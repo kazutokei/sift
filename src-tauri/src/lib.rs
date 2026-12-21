@@ -1,5 +1,6 @@
 pub mod config;
 pub mod duplicates;
+pub mod preview;
 pub mod scanner;
 
 use serde::Serialize;
@@ -164,6 +165,24 @@ async fn start_scan(
     result
 }
 
+#[tauri::command]
+async fn get_text_preview(path: String) -> Result<preview::TextPreview, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        preview::read_text_preview(std::path::Path::new(&path))
+    })
+    .await
+    .map_err(|e| format!("Preview task failed: {e}"))?
+}
+
+#[tauri::command]
+async fn get_zip_preview(path: String) -> Result<preview::ZipPreview, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        preview::read_zip_preview(std::path::Path::new(&path))
+    })
+    .await
+    .map_err(|e| format!("Preview task failed: {e}"))?
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -175,7 +194,9 @@ pub fn run() {
             update_config,
             get_default_folders,
             start_scan,
-            cancel_scan
+            cancel_scan,
+            get_text_preview,
+            get_zip_preview
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
