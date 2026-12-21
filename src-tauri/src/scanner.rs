@@ -43,14 +43,7 @@ pub struct BucketSummary {
     pub total_bytes: u64,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct DuplicateGroup {
-    pub hash: String,
-    pub size_bytes: u64,
-    pub files: Vec<ScannedFile>,
-    pub reclaimable_bytes: u64,
-}
+pub use crate::duplicates::DuplicateGroup;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

@@ -1,10 +1,71 @@
 pub mod config;
+pub mod duplicates;
 pub mod scanner;
 
+use serde::Serialize;
 use std::path::PathBuf;
-use tauri::Manager;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use tauri::{AppHandle, Emitter, Manager, State};
 
-fn config_file_path(app: &tauri::AppHandle) -> Result<PathBuf, String> {
+const PROGRESS_THROTTLE_STEP: u64 = 100;
+
+#[derive(Default)]
+struct ScanState {
+    active_cancel: Mutex<Option<Arc<AtomicBool>>>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ScanProgress {
+    stage: String,
+    current: u64,
+    total: u64,
+}
+
+struct ProgressThrottler {
+    app: AppHandle,
+    last: Mutex<(String, u64)>,
+}
+
+impl ProgressThrottler {
+    fn new(app: AppHandle) -> Self {
+        Self {
+            app,
+            last: Mutex::new((String::new(), 0)),
+        }
+    }
+
+    fn emit(&self, stage: &str, current: u64, total: u64) {
+        let should_emit = {
+            let mut guard = self.last.lock().unwrap_or_else(|e| e.into_inner());
+            let stage_changed = guard.0 != stage;
+            let is_boundary = current == 0 || (total > 0 && current >= total);
+            let reached_step = current.saturating_sub(guard.1) >= PROGRESS_THROTTLE_STEP;
+            if stage_changed || is_boundary || reached_step {
+                guard.0.clear();
+                guard.0.push_str(stage);
+                guard.1 = current;
+                true
+            } else {
+                false
+            }
+        };
+
+        if should_emit {
+            let _ = self.app.emit(
+                "scan:progress",
+                ScanProgress {
+                    stage: stage.to_string(),
+                    current,
+                    total,
+                },
+            );
+        }
+    }
+}
+
+fn config_file_path(app: &AppHandle) -> Result<PathBuf, String> {
     let dir = app
         .path()
         .app_data_dir()
@@ -13,13 +74,13 @@ fn config_file_path(app: &tauri::AppHandle) -> Result<PathBuf, String> {
 }
 
 #[tauri::command]
-fn get_config(app: tauri::AppHandle) -> Result<config::AppConfig, String> {
+fn get_config(app: AppHandle) -> Result<config::AppConfig, String> {
     let path = config_file_path(&app)?;
     Ok(config::load_config(&path))
 }
 
 #[tauri::command]
-fn update_config(app: tauri::AppHandle, config: config::AppConfig) -> Result<(), String> {
+fn update_config(app: AppHandle, config: config::AppConfig) -> Result<(), String> {
     let path = config_file_path(&app)?;
     config::save_config(&path, &config)
 }
@@ -29,15 +90,92 @@ fn get_default_folders() -> config::DefaultFolders {
     config::get_default_folders()
 }
 
+#[tauri::command]
+fn cancel_scan(state: State<'_, ScanState>) {
+    let guard = state.active_cancel.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(flag) = guard.as_ref() {
+        flag.store(true, Ordering::Relaxed);
+    }
+}
+
+#[tauri::command]
+async fn start_scan(
+    app: AppHandle,
+    state: State<'_, ScanState>,
+    folder_path: String,
+    options: scanner::ScanOptions,
+) -> Result<scanner::ScanResult, String> {
+    let cancel = Arc::new(AtomicBool::new(false));
+    {
+        let mut guard = state.active_cancel.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(prev) = guard.replace(Arc::clone(&cancel)) {
+            prev.store(true, Ordering::Relaxed);
+        }
+    }
+
+    let throttler = ProgressThrottler::new(app);
+    let cancel_for_task = Arc::clone(&cancel);
+    let root_path = folder_path.clone();
+
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        throttler.emit("scanning", 0, 0);
+        let (files, skipped_errors) = scanner::scan_folder(
+            std::path::Path::new(&root_path),
+            &options,
+            &cancel_for_task,
+            |count| {
+                throttler.emit("scanning", count, 0);
+            },
+        )?;
+
+        let (bucket_summaries, large_count, large_bytes) = scanner::summarize_buckets(&files);
+        let duplicate_list =
+            duplicates::find_duplicates(&files, &cancel_for_task, |stage, current, total| {
+                throttler.emit(stage, current, total);
+            })?;
+        let duplicate_reclaimable_bytes = duplicate_list
+            .iter()
+            .map(|group| group.reclaimable_bytes)
+            .sum();
+
+        Ok(scanner::ScanResult {
+            root_path,
+            files,
+            bucket_summaries,
+            large_count,
+            large_bytes,
+            duplicates: duplicate_list,
+            duplicate_reclaimable_bytes,
+            skipped_errors,
+        })
+    })
+    .await
+    .map_err(|e| format!("Scan task failed: {e}"))?;
+
+    {
+        let mut guard = state.active_cancel.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(existing) = guard.as_ref() {
+            if Arc::ptr_eq(existing, &cancel) {
+                *guard = None;
+            }
+        }
+    }
+
+    result
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        .manage(ScanState::default())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .invoke_handler(tauri::generate_handler![
             get_config,
             update_config,
-            get_default_folders
+            get_default_folders,
+            start_scan,
+            cancel_scan
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
