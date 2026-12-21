@@ -427,43 +427,15 @@ pub fn trash_files(sources: &[String]) -> TrashResult {
             }
         };
 
-        match trash::delete(path) {
+        match recycle_on_sta_thread(path) {
             Ok(()) => {
                 trashed.push(src_str.clone());
                 reclaimed_bytes = reclaimed_bytes.saturating_add(size);
             }
-            Err(e) => {
-                let err_str = e.to_string();
-                #[cfg(target_os = "windows")]
-                if err_str.contains("0x80270021")
-                    || err_str
-                        .to_ascii_lowercase()
-                        .contains("access denied to the source")
-                {
-                    match sh_recycle_file(path) {
-                        Ok(()) => {
-                            trashed.push(src_str.clone());
-                            reclaimed_bytes = reclaimed_bytes.saturating_add(size);
-                            continue;
-                        }
-                        Err(fallback_err) => {
-                            failed.push(FileOpError {
-                                path: src_str.clone(),
-                                message: format!("Could not move to Recycle Bin: {fallback_err}"),
-                                not_found: !path.exists(),
-                            });
-                            continue;
-                        }
-                    }
-                }
-                let clean_msg = if err_str.contains("0x80270021") {
-                    "Access denied when moving file to the Recycle Bin. Close any app using it and try again.".to_string()
-                } else {
-                    err_str
-                };
+            Err(err_msg) => {
                 failed.push(FileOpError {
                     path: src_str.clone(),
-                    message: clean_msg,
+                    message: err_msg,
                     not_found: !path.exists(),
                 });
             }
@@ -474,6 +446,51 @@ pub fn trash_files(sources: &[String]) -> TrashResult {
         trashed,
         reclaimed_bytes,
         failed,
+    }
+}
+
+/// Runs Windows Shell Recycle Bin deletion on a fresh STA thread so reused Tokio/Tauri
+/// worker threads can never contaminate COM apartment state.
+fn recycle_on_sta_thread(path: &Path) -> Result<(), String> {
+    let owned = path.to_path_buf();
+    std::thread::spawn(move || recycle_single_item(&owned))
+        .join()
+        .map_err(|_| "Recycle Bin worker thread panicked.".to_string())?
+}
+
+fn recycle_single_item(path: &Path) -> Result<(), String> {
+    match trash::delete(path) {
+        Ok(()) => Ok(()),
+        Err(e) => {
+            let err_str = e.to_string();
+            #[cfg(target_os = "windows")]
+            if err_str.contains("0x80270021")
+                || err_str
+                    .to_ascii_lowercase()
+                    .contains("access denied to the source")
+            {
+                match sh_recycle_file(path) {
+                    Ok(()) => return Ok(()),
+                    Err(fallback_err) => {
+                        // Non-destructive check: can this process even open the file for write/delete?
+                        if !path.is_dir() {
+                            if let Err(open_err) = fs::OpenOptions::new().write(true).open(path) {
+                                if open_err.kind() == ErrorKind::PermissionDenied {
+                                    return Err(
+                                        "Blocked by Windows or antivirus Ransomware Shield (os error 5). Allow sift.exe in your antivirus Protected Folders / Ransomware Shield settings."
+                                            .to_string(),
+                                    );
+                                }
+                            }
+                        }
+                        return Err(format!(
+                            "Could not move to Recycle Bin ({fallback_err}; primary: {err_str})"
+                        ));
+                    }
+                }
+            }
+            Err(err_str)
+        }
     }
 }
 
@@ -565,7 +582,7 @@ pub fn test_folder_access(folder: &Path) -> AccessCheckResult {
         };
     }
 
-    let probe_name = format!(".sift-access-check-{}.tmp", std::process::id());
+    let probe_name = format!(".sift-access-check-{}.png", std::process::id());
     let probe_path = folder.join(probe_name);
 
     if let Err(err) = fs::write(&probe_path, b"sift") {
