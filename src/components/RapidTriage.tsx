@@ -36,7 +36,6 @@ export function RapidTriage({
   files,
   queue,
   currentIndex,
-  keptPaths,
   pinnedDestinations,
   onKeep,
   onSkip,
@@ -65,10 +64,10 @@ export function RapidTriage({
     return map;
   }, [files]);
 
-  const effectiveQueue = useMemo(() => {
-    const source = queue.length > 0 ? queue : files.filter((f) => !keptPaths.has(f.path)).map((f) => f.path);
-    return source.filter((p) => fileMap.has(p));
-  }, [queue, files, keptPaths, fileMap]);
+  const effectiveQueue = useMemo(
+    () => queue.filter((p) => fileMap.has(p)),
+    [queue, fileMap],
+  );
 
   const clampedIndex =
     effectiveQueue.length === 0

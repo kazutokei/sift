@@ -201,4 +201,36 @@ describe('RapidTriage', () => {
     expect(onTrash).not.toHaveBeenCalled();
     expect(screen.getByRole('heading', { level: 2, name: 'next-one.exe' })).toBeInTheDocument();
   });
+
+  it('shows_queue_clear_when_queue_is_empty_even_if_unkept_files_exist', () => {
+    const unkept = makeFile('remaining.exe', 'exe', 'installers');
+    const onBackToSweep = vi.fn();
+
+    render(
+      <RapidTriage
+        files={[unkept]}
+        queue={[]}
+        currentIndex={0}
+        keptPaths={new Set()}
+        pinnedDestinations={PINS}
+        onKeep={vi.fn()}
+        onSkip={vi.fn()}
+        onPrev={vi.fn()}
+        onNext={vi.fn()}
+        onMove={vi.fn()}
+        onTrash={vi.fn()}
+        onRename={vi.fn(async () => ({ ok: true }))}
+        onAddDestination={vi.fn()}
+        onRemoveDestination={vi.fn()}
+        onReorderDestinations={vi.fn()}
+        onOpenFile={vi.fn()}
+        onRevealFile={vi.fn()}
+        onBackToSweep={onBackToSweep}
+      />,
+    );
+
+    expect(screen.getByRole('heading', { name: 'Queue clear' })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /back to quick sweep/i }));
+    expect(onBackToSweep).toHaveBeenCalledTimes(1);
+  });
 });
