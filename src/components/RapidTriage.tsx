@@ -128,20 +128,28 @@ export function RapidTriage({
 
   const handleCommitRename = useCallback(
     async (newName: string) => {
-      if (!currentFile) return;
+      if (!currentFile || releasingMedia) return;
       if (!newName) {
         setRenameError('Filename cannot be empty.');
         return;
       }
-      const outcome = await onRename(currentFile.path, newName);
-      if (outcome.ok) {
-        setIsRenaming(false);
-        setRenameError(null);
-      } else {
-        setRenameError(outcome.error ?? 'Failed to rename file.');
+      if (isMediaExtension(currentFile.extension)) {
+        setReleasingMedia(true);
+        await waitForMediaUnmount();
+      }
+      try {
+        const outcome = await onRename(currentFile.path, newName);
+        if (outcome.ok) {
+          setIsRenaming(false);
+          setRenameError(null);
+        } else {
+          setRenameError(outcome.error ?? 'Failed to rename file.');
+        }
+      } finally {
+        setReleasingMedia(false);
       }
     },
-    [currentFile, onRename],
+    [currentFile, releasingMedia, onRename],
   );
 
   useTriageShortcuts({

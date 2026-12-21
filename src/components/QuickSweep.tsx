@@ -321,7 +321,11 @@ export function QuickSweep({
       <div className="flex flex-1 flex-col items-center justify-center gap-3 p-8 text-center">
         <Loader2 className="h-7 w-7 animate-spin text-indigo-400" />
         <div className="text-sm font-medium text-zinc-200">
-          {scanProgress?.stage === 'hashing' ? 'Checking for duplicates...' : 'Scanning folder...'}
+          {scanProgress?.stage === 'sizing' ||
+          scanProgress?.stage === 'partial_hash' ||
+          scanProgress?.stage === 'full_hash'
+            ? 'Checking duplicates...'
+            : 'Scanning folder...'}
         </div>
         {scanProgress && scanProgress.current > 0 && (
           <div className="text-xs text-zinc-500 tabular-nums">
@@ -351,8 +355,10 @@ export function QuickSweep({
           <div className="flex items-center gap-2">
             <Loader2 className="h-3.5 w-3.5 animate-spin" />
             <span>
-              {scanProgress?.stage === 'hashing'
-                ? 'Checking for exact duplicates...'
+              {scanProgress?.stage === 'sizing' ||
+              scanProgress?.stage === 'partial_hash' ||
+              scanProgress?.stage === 'full_hash'
+                ? 'Checking duplicates...'
                 : 'Rescanning folder...'}
             </span>
             {scanProgress && scanProgress.current > 0 && (

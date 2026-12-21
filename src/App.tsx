@@ -149,8 +149,10 @@ function App() {
           <div className="flex flex-1 flex-col items-center justify-center gap-3 p-8 text-center">
             <Loader2 className="h-7 w-7 animate-spin text-indigo-400" />
             <div className="text-sm font-medium text-zinc-200">
-              {store.scanProgress?.stage === 'hashing'
-                ? 'Checking for exact duplicates...'
+              {store.scanProgress?.stage === 'sizing' ||
+              store.scanProgress?.stage === 'partial_hash' ||
+              store.scanProgress?.stage === 'full_hash'
+                ? 'Checking duplicates...'
                 : 'Scanning folder...'}
             </div>
             {store.scanProgress && store.scanProgress.current > 0 && (

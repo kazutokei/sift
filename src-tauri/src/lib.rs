@@ -295,8 +295,14 @@ fn open_file(app: AppHandle, path: String) -> Result<(), String> {
 }
 
 #[tauri::command]
-fn reveal_in_explorer(path: String) -> Result<(), String> {
-    file_ops::reveal_in_explorer(std::path::Path::new(&path))
+fn reveal_in_explorer(app: AppHandle, path: String) -> Result<(), String> {
+    let target = std::path::Path::new(&path);
+    if !target.exists() {
+        return Err("File not found.".to_string());
+    }
+    app.opener()
+        .reveal_item_in_dir(target)
+        .map_err(|e| format!("Failed to reveal file in Explorer: {e}"))
 }
 
 #[tauri::command]

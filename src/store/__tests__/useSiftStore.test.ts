@@ -210,4 +210,45 @@ describe('useSiftStore', () => {
     expect(result.current.scanResult?.files.map((f) => f.path)).toEqual([file1.path]);
     expect(result.current.undoStatus).toEqual({ count: 0, latestLabel: null });
   });
+
+  it('clears_scan_result_when_switching_folders_and_on_failed_scan', async () => {
+    const folderA = 'C:\\FolderA';
+    const folderB = 'C:\\FolderB';
+    const fileA = makeFile({ path: 'C:\\FolderA\\a.txt', name: 'a.txt' });
+
+    let rejectFolderB: ((reason?: unknown) => void) | null = null;
+    vi.mocked(tauri.startScan).mockImplementation((folderPath) => {
+      if (folderPath === folderA) {
+        return Promise.resolve(makeScanResult(folderA, [fileA]));
+      }
+      return new Promise<ScanResult>((_, reject) => {
+        rejectFolderB = reject;
+      });
+    });
+
+    const { result } = renderHook(() => useSiftStore());
+    await waitFor(() => expect(tauri.getConfig).toHaveBeenCalled());
+
+    await act(async () => {
+      await result.current.openFolder(folderA);
+    });
+    expect(result.current.scanResult?.rootPath).toBe(folderA);
+    expect(result.current.scanResult?.files).toHaveLength(1);
+
+    let pendingOpen: Promise<void>;
+    act(() => {
+      pendingOpen = result.current.openFolder(folderB);
+    });
+
+    expect(result.current.scanResult).toBeNull();
+
+    await act(async () => {
+      rejectFolderB?.(new Error('Permission denied'));
+      await pendingOpen!;
+    });
+
+    expect(result.current.scanResult).toBeNull();
+    expect(result.current.isScanning).toBe(false);
+    expect(result.current.toasts.some((t) => t.variant === 'error')).toBe(true);
+  });
 });

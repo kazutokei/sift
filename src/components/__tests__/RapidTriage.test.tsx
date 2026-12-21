@@ -233,4 +233,48 @@ describe('RapidTriage', () => {
     fireEvent.click(screen.getByRole('button', { name: /back to quick sweep/i }));
     expect(onBackToSweep).toHaveBeenCalledTimes(1);
   });
+
+  it('unmounts_media_element_before_calling_rename', async () => {
+    const videoFile = makeFile('clip.mp4', 'mp4', 'mediaAssets');
+    let videoPresentDuringRename: boolean | null = null;
+    const onRename = vi.fn(async () => {
+      videoPresentDuringRename = container.querySelector('video') !== null;
+      return { ok: true };
+    });
+
+    const { container } = render(
+      <RapidTriage
+        files={[videoFile]}
+        queue={[videoFile.path]}
+        currentIndex={0}
+        keptPaths={new Set()}
+        pinnedDestinations={PINS}
+        onKeep={vi.fn()}
+        onSkip={vi.fn()}
+        onPrev={vi.fn()}
+        onNext={vi.fn()}
+        onMove={vi.fn()}
+        onTrash={vi.fn()}
+        onRename={onRename}
+        onAddDestination={vi.fn()}
+        onRemoveDestination={vi.fn()}
+        onReorderDestinations={vi.fn()}
+        onOpenFile={vi.fn()}
+        onRevealFile={vi.fn()}
+        onBackToSweep={vi.fn()}
+      />,
+    );
+
+    expect(container.querySelector('video')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByTitle('Rename file (R)'));
+    const input = screen.getByLabelText('Rename file');
+    fireEvent.change(input, { target: { value: 'renamed.mp4' } });
+    fireEvent.click(screen.getByRole('button', { name: /^save$/i }));
+
+    await waitFor(() => {
+      expect(onRename).toHaveBeenCalledWith(videoFile.path, 'renamed.mp4');
+    });
+    expect(videoPresentDuringRename).toBe(false);
+  });
 });

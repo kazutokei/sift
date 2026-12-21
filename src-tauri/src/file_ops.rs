@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
-use std::fs;
-use std::io::ErrorKind;
+use std::fs::{self, OpenOptions};
+use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -162,23 +162,51 @@ pub fn resolve_collision_path(target: &Path) -> PathBuf {
     unreachable!("collision resolution loop exhausted usize")
 }
 
-/// Moves `src` to `dst`. When `force_copy_fallback` is true or `fs::rename` fails
-/// (e.g. cross-drive move), copies `src` -> `dst`, verifies exact byte length, and
-/// removes `src` only after verification succeeds.
+fn is_cross_device_error(err: &io::Error) -> bool {
+    #[cfg(windows)]
+    {
+        err.raw_os_error() == Some(17) // ERROR_NOT_SAME_DEVICE
+    }
+    #[cfg(not(windows))]
+    {
+        err.raw_os_error() == Some(18) // EXDEV
+    }
+}
+
+/// Moves `src` to `dst`. When `force_copy_fallback` is true or `fs::rename` fails with a
+/// cross-device error (e.g. cross-drive move), creates `dst` exclusively, stream-copies
+/// `src` -> `dst`, verifies exact byte length, and removes `src` only after verification
+/// succeeds. If copy, verify, or source removal fails, the newly created `dst` is removed.
 pub fn move_file_with_fallback(
     src: &Path,
     dst: &Path,
     force_copy_fallback: bool,
 ) -> Result<(), String> {
-    if !force_copy_fallback && fs::rename(src, dst).is_ok() {
-        return Ok(());
+    if !force_copy_fallback {
+        match fs::rename(src, dst) {
+            Ok(()) => return Ok(()),
+            Err(err) if is_cross_device_error(&err) => {}
+            Err(err) => return Err(format!("Failed to move file: {err}")),
+        }
     }
 
     let src_len = fs::metadata(src)
         .map_err(|e| format!("Failed to read source metadata: {e}"))?
         .len();
 
-    if let Err(e) = fs::copy(src, dst) {
+    let mut src_file = fs::File::open(src).map_err(|e| format!("Failed to open source file: {e}"))?;
+
+    let mut dst_file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(dst)
+        .map_err(|e| format!("Failed to create destination file: {e}"))?;
+
+    let copy_res = io::copy(&mut src_file, &mut dst_file);
+    drop(dst_file);
+    drop(src_file);
+
+    if let Err(e) = copy_res {
         let _ = fs::remove_file(dst);
         return Err(format!("Failed to copy file: {e}"));
     }
@@ -198,7 +226,10 @@ pub fn move_file_with_fallback(
         ));
     }
 
-    fs::remove_file(src).map_err(|e| format!("Copied file, but failed to remove source: {e}"))?;
+    if let Err(e) = fs::remove_file(src) {
+        let _ = fs::remove_file(dst);
+        return Err(format!("Failed to remove source after copy: {e}"));
+    }
     Ok(())
 }
 
@@ -540,8 +571,11 @@ pub fn reveal_in_explorer(path: &Path) -> Result<(), String> {
 
     #[cfg(windows)]
     {
+        let raw = path.to_string_lossy();
+        let clean_path = raw.strip_prefix(r"\\?\").unwrap_or(&raw);
         Command::new("explorer.exe")
-            .arg(format!("/select,{}", path.display()))
+            .arg("/select,")
+            .arg(clean_path)
             .spawn()
             .map_err(|e| format!("Failed to reveal file in Explorer: {e}"))?;
         Ok(())
@@ -743,6 +777,21 @@ mod tests {
         assert!(!src.exists());
         assert!(dst.exists());
         assert_eq!(fs::read(&dst).expect("read dst"), payload);
+    }
+
+    #[test]
+    fn copy_fallback_refuses_to_overwrite_existing_destination() {
+        let src_dir = TempDir::new().expect("src dir");
+        let dst_dir = TempDir::new().expect("dst dir");
+        let src = src_dir.path().join("payload.bin");
+        let dst = dst_dir.path().join("payload.bin");
+        fs::write(&src, b"new-data").expect("write src");
+        fs::write(&dst, b"existing-data").expect("write dst");
+
+        let err = move_file_with_fallback(&src, &dst, true);
+        assert!(err.is_err());
+        assert_eq!(fs::read(&src).expect("read src"), b"new-data");
+        assert_eq!(fs::read(&dst).expect("read dst"), b"existing-data");
     }
 
     #[test]

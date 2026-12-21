@@ -162,6 +162,9 @@ export function useSiftStore() {
   const activeFolderRef = useRef<string | null>(null);
   activeFolderRef.current = activeFolder;
 
+  const scanResultRef = useRef<ScanResult | null>(null);
+  scanResultRef.current = scanResult;
+
   const scanRequestIdRef = useRef(0);
   const toastCounterRef = useRef(0);
 
@@ -280,6 +283,7 @@ export function useSiftStore() {
 
       setActiveFolder(trimmed);
       if (!isSameFolder) {
+        setScanResult(null);
         setActiveBucket('all');
         setTriageQueue([]);
         setTriageIndex(0);
@@ -414,7 +418,7 @@ export function useSiftStore() {
 
   const moveFiles = useCallback(
     async (sources: string[], destDir: string) => {
-      const rootFolder = activeFolderRef.current ?? '';
+      const rootFolder = scanResultRef.current?.rootPath ?? activeFolderRef.current ?? '';
       if (sources.length === 0) return null;
 
       try {
@@ -467,7 +471,7 @@ export function useSiftStore() {
 
   const renameFile = useCallback(
     async (src: string, newName: string): Promise<RenameOutcome> => {
-      const rootFolder = activeFolderRef.current ?? '';
+      const rootFolder = scanResultRef.current?.rootPath ?? activeFolderRef.current ?? '';
       try {
         const [item, status] = await tauri.renameFile(src, newName, rootFolder);
         setUndoStatus(status);
