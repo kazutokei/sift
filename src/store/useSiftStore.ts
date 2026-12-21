@@ -351,6 +351,13 @@ export function useSiftStore() {
         for (const p of paths) nextSet.add(p);
         return { ...prev, [activeFolderKey]: nextSet };
       });
+      setTriageQueue((prev) => {
+        if (prev.length === 0) return prev;
+        const removed = new Set(paths);
+        const next = prev.filter((p) => !removed.has(p));
+        setTriageIndex((idx) => (next.length === 0 ? 0 : Math.min(idx, next.length - 1)));
+        return next;
+      });
     },
     [activeFolderKey],
   );
@@ -365,10 +372,36 @@ export function useSiftStore() {
     });
   }, []);
 
-  const skipCurrent = useCallback(() => {
+  const skipCurrent = useCallback(
+    (path?: string) => {
+      setTriageQueue((prev) => {
+        if (prev.length <= 1) return prev;
+        const target = path ?? prev[Math.min(triageIndex, prev.length - 1)];
+        if (!target) return prev;
+        const idx = prev.indexOf(target);
+        if (idx === -1) return prev;
+        const rest = prev.filter((_, i) => i !== idx);
+        const next = [...rest, target];
+        setTriageIndex((cur) => (cur >= next.length - 1 ? 0 : Math.min(cur, next.length - 1)));
+        return next;
+      });
+    },
+    [triageIndex],
+  );
+
+  const prevTriageItem = useCallback(() => {
     setTriageIndex((idx) => {
-      if (triageQueue.length <= 1) return 0;
-      return (idx + 1) % triageQueue.length;
+      const len = triageQueue.length;
+      if (len <= 1) return 0;
+      return (idx - 1 + len) % len;
+    });
+  }, [triageQueue.length]);
+
+  const nextTriageItem = useCallback(() => {
+    setTriageIndex((idx) => {
+      const len = triageQueue.length;
+      if (len <= 1) return 0;
+      return (idx + 1) % len;
     });
   }, [triageQueue.length]);
 
@@ -639,6 +672,9 @@ export function useSiftStore() {
     setActiveBucket,
     keepFiles,
     skipCurrent,
+    prevTriageItem,
+    nextTriageItem,
+    setTriageIndex,
     moveFiles,
     renameFile,
     trashFiles,
