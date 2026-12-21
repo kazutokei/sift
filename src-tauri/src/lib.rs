@@ -253,8 +253,8 @@ async fn rename_file(
 }
 
 #[tauri::command]
-async fn trash_files(sources: Vec<String>) -> Result<file_ops::TrashResult, String> {
-    tauri::async_runtime::spawn_blocking(move || file_ops::trash_files(&sources))
+async fn trash_files(sources: Vec<String>, empty_folder_skip_junk: Option<bool>) -> Result<file_ops::TrashResult, String> {
+    tauri::async_runtime::spawn_blocking(move || file_ops::trash_checked(&sources, empty_folder_skip_junk))
         .await
         .map_err(|e| format!("Trash task failed: {e}"))
 }

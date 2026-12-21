@@ -14,18 +14,19 @@ export function formatBytes(bytes: number): string {
   return `${value.toFixed(decimals)} ${BYTE_UNITS[unitIndex]}`;
 }
 
+// Reuse locale formatters as the virtual list scrolls.
+const dateOptions: Intl.DateTimeFormatOptions = {
+  month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit',
+};
+const shortDate = new Intl.DateTimeFormat(undefined, dateOptions);
+const fullDate = new Intl.DateTimeFormat(undefined, { ...dateOptions, year: 'numeric' });
+
 export function formatDate(ms: number): string {
   if (!Number.isFinite(ms) || ms <= 0) return 'Unknown';
   const date = new Date(ms);
   const now = new Date();
   const sameYear = date.getFullYear() === now.getFullYear();
-  return new Intl.DateTimeFormat(undefined, {
-    month: 'short',
-    day: 'numeric',
-    ...(sameYear ? {} : { year: 'numeric' }),
-    hour: '2-digit',
-    minute: '2-digit',
-  }).format(date);
+  return (sameYear ? shortDate : fullDate).format(date);
 }
 
 export function getFolderName(path: string): string {

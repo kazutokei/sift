@@ -60,7 +60,7 @@ export function isMediaExtension(ext: string): boolean {
   return VIDEO_EXTS.has(lower) || AUDIO_EXTS.has(lower);
 }
 
-function getPreviewKind(ext: string) {
+export function getPreviewKind(ext: string) {
   const lower = ext.toLowerCase();
   if (isImageExtension(lower)) return 'image' as const;
   if (VIDEO_EXTS.has(lower)) return 'video' as const;

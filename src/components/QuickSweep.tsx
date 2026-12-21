@@ -10,6 +10,8 @@ import {
   Eye,
   File,
   FileText,
+  FileAudio,
+  FileVideo,
   FolderInput,
   FolderSearch,
   FolderX,
@@ -29,7 +31,6 @@ import {
   formatBytes,
   formatDate,
   getRelativeSubfolder,
-  isImageExtension,
 } from '../lib/format';
 import { toAssetUrl } from '../lib/tauri';
 import type {
@@ -44,7 +45,7 @@ import type {
 } from '../types/sift';
 import { DuplicateGroups } from './DuplicateGroups';
 import { EmptyFoldersView } from './EmptyFoldersView';
-import { isMediaExtension, PreviewCanvas } from './PreviewCanvas';
+import { getPreviewKind, isMediaExtension, PreviewCanvas } from './PreviewCanvas';
 import { SmartRulesPanel } from './SmartRulesPanel';
 
 interface QuickSweepProps {
@@ -749,8 +750,10 @@ export function QuickSweep({
                 const checked = selectedPaths.has(file.path);
                 const isPreviewed = activePreviewFile?.path === file.path;
                 const isKept = keptPaths.has(file.path);
-                const Icon = CATEGORY_ICONS[file.category];
-                const isImage = isImageExtension(file.extension);
+                const kind = getPreviewKind(file.extension);
+                const Icon = kind === 'audio' ? FileAudio : kind === 'video' ? FileVideo : CATEGORY_ICONS[file.category];
+                const isImage = kind === 'image';
+                const modified = formatDate(file.modifiedMs);
                 const relSub = getRelativeSubfolder(file.path, scanResult.rootPath);
 
                 return (
@@ -838,8 +841,8 @@ export function QuickSweep({
                       {formatBytes(file.sizeBytes)}
                     </div>
 
-                    <div className="font-mono-num hidden w-28 shrink-0 text-right text-xs text-[#85858b] md:block">
-                      {formatDate(file.modifiedMs)}
+                    <div title={modified} className="font-mono-num hidden w-32 shrink-0 truncate text-right text-xs text-[#85858b] md:block xl:w-40">
+                      {modified}
                     </div>
                   </div>
                 );

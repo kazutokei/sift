@@ -180,6 +180,7 @@ export function useSiftStore() {
     desktop: null,
     documents: null,
   });
+  const [activity, setActivity] = useState<ToastItem[]>([]);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
 
   const configRef = useRef<AppConfig>(DEFAULT_CONFIG);
@@ -249,6 +250,7 @@ export function useSiftStore() {
     (message: string, variant: ToastItem['variant'] = 'info') => {
       toastCounterRef.current += 1;
       const id = `toast-${toastCounterRef.current}-${Date.now()}`;
+      setActivity((prev) => [{ id, message, variant }, ...prev.slice(0, 49)]);
       setToasts((prev) => [...prev.slice(-4), { id, message, variant }]);
       return id;
     },
@@ -304,12 +306,15 @@ export function useSiftStore() {
     };
   }, []);
 
+  const pendingSave = useRef(Promise.resolve());
   const persistConfig = useCallback(
     async (next: AppConfig) => {
       setConfig(next);
       configRef.current = next;
       try {
-        await tauri.updateConfig(next);
+        const save = pendingSave.current.then(() => tauri.updateConfig(next));
+        pendingSave.current = save.catch(() => {});
+        await save;
       } catch (err) {
         pushToast(`Failed to save settings: ${errorToMessage(err)}`, 'error');
       }
@@ -745,7 +750,7 @@ export function useSiftStore() {
     async (paths: string[]) => {
       if (paths.length === 0) return null;
       try {
-        const result = await tauri.trashFiles(paths);
+        const result = await tauri.trashFiles(paths, configRef.current.skipSystemJunk);
         const removed = new Set<string>(result.trashed);
         for (const err of result.failed) {
           if (err.notFound) removed.add(err.path);
@@ -902,6 +907,7 @@ export function useSiftStore() {
     configLoaded,
     showOnboarding,
     defaultFolders,
+    activity,
     toasts,
     completeOnboarding,
     reopenOnboarding,
@@ -923,6 +929,7 @@ export function useSiftStore() {
     trashEmptyFolders,
     undoLast,
     startTriageWith,
+    clearRecentFolders: () => persistConfig({ ...configRef.current, recentFolders: [] }),
     updateSettings,
     addRule,
     updateRule,

@@ -173,6 +173,37 @@ fn is_cross_device_error(err: &io::Error) -> bool {
     }
 }
 
+// A preflight collision check cannot prevent a concurrent writer from creating dst.
+#[cfg(windows)]
+fn rename_exclusive(src: &Path, dst: &Path) -> io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::MoveFileExW;
+
+    fn wide(path: &Path) -> io::Result<Vec<u16>> {
+        let mut units: Vec<_> = path.as_os_str().encode_wide().collect();
+        if units.contains(&0) {
+            return Err(io::Error::from(ErrorKind::InvalidInput));
+        }
+        units.push(0);
+        Ok(units)
+    }
+    let src = wide(src)?;
+    let dst = wide(dst)?;
+    // Both buffers are NUL-terminated and live through the call. No REPLACE_EXISTING.
+    if unsafe { MoveFileExW(src.as_ptr(), dst.as_ptr(), 0) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+#[cfg(not(windows))]
+fn rename_exclusive(src: &Path, dst: &Path) -> io::Result<()> {
+    if dst.try_exists()? {
+        return Err(io::Error::from(ErrorKind::AlreadyExists));
+    }
+    fs::rename(src, dst)
+}
+
 /// Moves `src` to `dst`. When `force_copy_fallback` is true or `fs::rename` fails with a
 /// cross-device error (e.g. cross-drive move), creates `dst` exclusively, stream-copies
 /// `src` -> `dst`, verifies exact byte length, and removes `src` only after verification
@@ -183,7 +214,7 @@ pub fn move_file_with_fallback(
     force_copy_fallback: bool,
 ) -> Result<(), String> {
     if !force_copy_fallback {
-        match fs::rename(src, dst) {
+        match rename_exclusive(src, dst) {
             Ok(()) => return Ok(()),
             Err(err) if is_cross_device_error(&err) => {}
             Err(err) => return Err(format!("Failed to move file: {err}")),
@@ -375,7 +406,7 @@ pub fn rename_file_item(src: &Path, new_name: &str, root_folder: &str) -> Result
     }
 
     let dst = parent.join(&trimmed);
-    fs::rename(src, &dst).map_err(|e| format!("Failed to rename file: {e}"))?;
+    rename_exclusive(src, &dst).map_err(|e| format!("Failed to rename file: {e}"))?;
 
     Ok(UndoItem {
         original_path: src.to_string_lossy().into_owned(),
@@ -403,19 +434,32 @@ pub fn rename_file(
 /// Sends each file in `sources` to the OS Recycle Bin via the `trash` crate.
 /// Failures on individual files do not abort the rest of the batch.
 pub fn trash_files(sources: &[String]) -> TrashResult {
+    trash_checked(sources, None)
+}
+
+// None means ordinary files only. Folder cleanup must explicitly supply the scan policy.
+pub fn trash_checked(sources: &[String], empty_folder_skip_junk: Option<bool>) -> TrashResult {
     let mut trashed = Vec::new();
     let mut reclaimed_bytes: u64 = 0;
     let mut failed = Vec::new();
 
     for src_str in sources {
         let path = Path::new(src_str);
-        let size = match fs::metadata(path) {
+        let size = match fs::symlink_metadata(path) {
             Ok(meta) => {
-                if meta.is_dir() {
-                    0
-                } else {
-                    meta.len()
+                let valid = match empty_folder_skip_junk {
+                    Some(skip) => meta.is_dir() && crate::scanner::still_empty(path, skip),
+                    None => meta.is_file(),
+                };
+                if !valid {
+                    failed.push(FileOpError {
+                        path: src_str.clone(),
+                        message: "Item changed or folder is no longer empty. Rescan before retrying.".into(),
+                        not_found: false,
+                    });
+                    continue;
                 }
+                if meta.is_dir() { 0 } else { meta.len() }
             }
             Err(e) => {
                 failed.push(FileOpError {
@@ -684,7 +728,7 @@ pub fn restore_undo_entry(entry: UndoEntry) -> (Vec<UndoItem>, Vec<FileOpError>)
         };
 
         let result = if is_case_only_rename {
-            fs::rename(current, &target).map_err(|e| format!("Failed to undo rename: {e}"))
+            rename_exclusive(current, &target).map_err(|e| format!("Failed to undo rename: {e}"))
         } else {
             move_file_with_fallback(current, &target, false)
         };
@@ -814,6 +858,30 @@ mod tests {
     use super::*;
     use std::fs;
     use tempfile::TempDir;
+
+    #[test]
+    fn refuses_late_collision() {
+        let dir = TempDir::new().unwrap();
+        let src = dir.path().join("source");
+        let dst = resolve_collision_path(&dir.path().join("target"));
+        fs::write(&src, b"original").unwrap();
+        fs::write(&dst, b"new").unwrap();
+        assert!(move_file_with_fallback(&src, &dst, false).is_err());
+        assert_eq!(fs::read(src).unwrap(), b"original");
+        assert_eq!(fs::read(dst).unwrap(), b"new");
+    }
+
+    #[test]
+    fn refuses_changed_folder_and_wrong_item_types() {
+        let dir = TempDir::new().unwrap();
+        let folder = vec![dir.path().display().to_string()];
+        assert_eq!(trash_files(&folder).failed.len(), 1);
+        let child = dir.path().join("notes.txt");
+        fs::write(&child, b"new").unwrap();
+        assert_eq!(trash_checked(&folder, Some(true)).failed.len(), 1);
+        assert_eq!(trash_checked(&[child.display().to_string()], Some(false)).failed.len(), 1);
+        assert!(child.exists());
+    }
 
     #[test]
     fn resolve_collision_appends_incrementing_suffix() {

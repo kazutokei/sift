@@ -95,7 +95,7 @@ describe('DuplicateGroups', () => {
 });
 
 describe('QuickSweep multi-select', () => {
-  it('shift_click_selects_range_in_quick_sweep', () => {
+  it('shift_click_selects_range_in_quick_sweep', async () => {
     const widthDesc = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'clientWidth');
     const heightDesc = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'clientHeight');
     Object.defineProperty(HTMLElement.prototype, 'clientWidth', { configurable: true, value: 1024 });
@@ -153,7 +153,7 @@ describe('QuickSweep multi-select', () => {
       fireEvent.click(rows[0]);
       fireEvent.click(rows[2], { shiftKey: true });
 
-      expect(screen.getByText('3 selected')).toBeInTheDocument();
+      expect(await screen.findByText('3 selected')).toBeInTheDocument();
     } finally {
       if (widthDesc) Object.defineProperty(HTMLElement.prototype, 'clientWidth', widthDesc);
       if (heightDesc) Object.defineProperty(HTMLElement.prototype, 'clientHeight', heightDesc);

@@ -163,6 +163,11 @@ pub fn summarize_buckets(files: &[ScannedFile]) -> (Vec<BucketSummary>, u64, u64
     (summaries, large_count, large_bytes)
 }
 
+pub fn still_empty(path: &Path, skip_system_junk: bool) -> bool {
+    check_dir_empty(path, skip_system_junk, &AtomicBool::new(false), &mut Vec::new())
+        .unwrap_or(false)
+}
+
 fn check_dir_empty(
     dir: &Path,
     skip_system_junk: bool,

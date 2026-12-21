@@ -69,8 +69,8 @@ export function renameFile(
   return invoke<[UndoItem, UndoStatus]>('rename_file', { src, newName, rootFolder });
 }
 
-export function trashFiles(sources: string[]): Promise<TrashResult> {
-  return invoke<TrashResult>('trash_files', { sources });
+export function trashFiles(sources: string[], emptyFolderSkipJunk?: boolean): Promise<TrashResult> {
+  return invoke<TrashResult>('trash_files', { sources, emptyFolderSkipJunk });
 }
 
 export function undoLast(): Promise<UndoOutcome> {

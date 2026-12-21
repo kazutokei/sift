@@ -15,7 +15,7 @@ function App() {
   // Global Ctrl+Z Undo and Alt+Left Back shortcuts (suppressed while typing in inputs).
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.defaultPrevented) return;
+      if (event.defaultPrevented || event.repeat || store.showOnboarding) return;
       if (isEditableTarget(event.target)) return;
       if ((event.ctrlKey || event.metaKey) && !event.shiftKey && !event.altKey) {
         if (event.key.toLowerCase() === 'z') {
@@ -30,7 +30,7 @@ function App() {
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [store.undoLast, store.goBack]);
+  }, [store.undoLast, store.goBack, store.showOnboarding]);
 
   const handlePickFolder = async () => {
     const picked = await store.pickFolder('Choose a folder to clean');
@@ -110,6 +110,8 @@ function App() {
         config={store.config}
         viewMode={store.viewMode}
         remainingCount={store.remainingCount}
+        activity={store.activity}
+        onOpenRecycleBin={handleOpenRecycleBin}
         reclaimedBytes={store.reclaimedBytes}
         undoStatus={store.undoStatus}
         isScanning={store.isScanning}
@@ -121,6 +123,7 @@ function App() {
         onViewModeChange={handleViewModeChange}
         onUndo={() => void store.undoLast()}
         onUpdateSettings={(partial) => void store.updateSettings(partial)}
+        onClearRecent={() => void store.clearRecentFolders()}
         onOpenSetup={store.reopenOnboarding}
       />
 

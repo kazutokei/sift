@@ -9,7 +9,7 @@ import {
   Undo2,
 } from 'lucide-react';
 import { formatBytes, getFolderName, normalizeFolderKey } from '../lib/format';
-import type { AppConfig, DefaultFolders, UndoStatus, ViewMode } from '../types/sift';
+import type { AppConfig, DefaultFolders, ToastItem, UndoStatus, ViewMode } from '../types/sift';
 import { SettingsPopover } from './SettingsPopover';
 
 interface TopBarProps {
@@ -18,6 +18,8 @@ interface TopBarProps {
   config: AppConfig;
   viewMode: ViewMode;
   remainingCount: number;
+  activity: ToastItem[];
+  onOpenRecycleBin: () => void;
   reclaimedBytes: number;
   undoStatus: UndoStatus;
   isScanning: boolean;
@@ -39,6 +41,7 @@ interface TopBarProps {
       >
     >,
   ) => void;
+  onClearRecent: () => void;
   onOpenSetup?: () => void;
 }
 
@@ -48,6 +51,8 @@ export function TopBar({
   config,
   viewMode,
   remainingCount,
+  activity,
+  onOpenRecycleBin,
   reclaimedBytes,
   undoStatus,
   isScanning,
@@ -59,20 +64,27 @@ export function TopBar({
   onViewModeChange,
   onUndo,
   onUpdateSettings,
+  onClearRecent,
   onOpenSetup,
 }: TopBarProps) {
   const [menuOpen, setMenuOpen] = useState(false);
+  const [activityOpen, setActivityOpen] = useState(false);
+  const activityRef = useRef<HTMLDivElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    if (!menuOpen) return;
+    if (!menuOpen && !activityOpen) return;
     const handleOutside = (e: MouseEvent) => {
+      if (!activityRef.current?.contains(e.target as Node)) setActivityOpen(false);
       if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
         setMenuOpen(false);
       }
     };
     const handleEsc = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setMenuOpen(false);
+      if (e.key === 'Escape') {
+        setMenuOpen(false);
+        setActivityOpen(false);
+      }
     };
     document.addEventListener('mousedown', handleOutside);
     document.addEventListener('keydown', handleEsc);
@@ -80,7 +92,7 @@ export function TopBar({
       document.removeEventListener('mousedown', handleOutside);
       document.removeEventListener('keydown', handleEsc);
     };
-  }, [menuOpen]);
+  }, [menuOpen, activityOpen]);
 
   const quickFolders = [
     { label: 'Downloads', path: defaultFolders.downloads },
@@ -142,7 +154,7 @@ export function TopBar({
           </button>
 
           {menuOpen && (
-            <div className="absolute left-0 top-10 z-50 w-72 rounded-xl border border-white/[0.10] bg-[#19191b] p-1.5 shadow-2xl shadow-black/60">
+            <div className="absolute left-0 top-10 z-50 max-h-[calc(100vh-5rem)] w-72 overflow-y-auto rounded-xl border border-white/[0.10] bg-[#19191b] p-1.5 shadow-2xl shadow-black/60">
               <button
                 type="button"
                 onClick={() => {
@@ -269,15 +281,35 @@ export function TopBar({
             <span className="font-mono-num text-[#ededed]">{remainingCount}</span>
           </div>
           <div className="h-3 w-px bg-white/[0.08]" />
-          <div className="flex items-center gap-1.5">
-            <span className="text-[#85858b]">Reclaimed</span>
-            <span
-              className={`font-mono-num ${
-                reclaimedBytes > 0 ? 'text-[#4cc38a]' : 'text-[#a1a1a6]'
-              }`}
+          <div ref={activityRef} className="relative">
+            <button
+              type="button"
+              aria-expanded={activityOpen}
+              title="Session activity and Recycle Bin"
+              className="flex items-center gap-1.5 text-[#a1a1a6] hover:text-white"
+              onClick={() => setActivityOpen((open) => !open)}
             >
-              {formatBytes(reclaimedBytes)}
-            </span>
+              Recycled
+              <span className={reclaimedBytes ? 'font-mono-num text-[#4cc38a]' : 'font-mono-num'}>
+                {formatBytes(reclaimedBytes)}
+              </span>
+              <ChevronDown size={13} />
+            </button>
+            {activityOpen && (
+              <div role="dialog" aria-label="Session activity" className="absolute right-0 top-8 z-50 w-80 rounded-lg border border-white/10 bg-[#19191b] shadow-xl">
+                <h3 className="px-3 py-2.5 font-medium">Session activity</h3>
+                <ol className="max-h-[45vh] overflow-auto px-3 text-[#a1a1a6]">
+                  {activity.length === 0 && <li className="pb-3">No activity yet</li>}
+                  {activity.map((item) => (
+                    <li key={item.id} className="break-words border-t border-white/10 py-2">{item.message}</li>
+                  ))}
+                </ol>
+                <button type="button" onClick={() => { setActivityOpen(false); onOpenRecycleBin(); }}
+                  className="w-full border-t border-white/10 px-3 py-2.5 text-left hover:bg-white/5">
+                  Open Recycle Bin
+                </button>
+              </div>
+            )}
           </div>
         </div>
 
@@ -298,6 +330,7 @@ export function TopBar({
         <SettingsPopover
           config={config}
           onUpdateSettings={onUpdateSettings}
+          onClearRecent={onClearRecent}
           onOpenSetup={onOpenSetup}
         />
       </div>

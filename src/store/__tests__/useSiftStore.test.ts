@@ -91,6 +91,22 @@ describe('useSiftStore', () => {
     vi.mocked(tauri.cancelScan).mockResolvedValue(undefined);
   });
 
+  it('clears saved recents without a rescan and keeps dismissed activity', async () => {
+    vi.mocked(tauri.getConfig).mockResolvedValue({ ...defaultConfig, recentFolders: ['D:/Demo'] });
+    const { result } = renderHook(() => useSiftStore());
+    await waitFor(() => expect(result.current.configLoaded).toBe(true));
+    await act(() => result.current.clearRecentFolders());
+    expect(tauri.updateConfig).toHaveBeenCalledWith(defaultConfig);
+    expect(tauri.startScan).not.toHaveBeenCalled();
+    vi.mocked(tauri.trashFiles).mockResolvedValue({ trashed: ['D:/Demo/a'], reclaimedBytes: 0, failed: [] });
+    await act(async () => { await result.current.trashEmptyFolders(['D:/Demo/a']); });
+    expect(tauri.trashFiles).toHaveBeenCalledWith(['D:/Demo/a'], true);
+    const notice = result.current.toasts[0];
+    act(() => result.current.dismissToast(notice.id));
+    expect(result.current.toasts).toHaveLength(0);
+    expect(result.current.activity).toEqual([notice]);
+  });
+
   it('keep_marks_are_scoped_per_folder_while_reclaimed_is_global', async () => {
     const folderA = 'C:\\FolderA';
     const folderB = 'C:\\FolderB';

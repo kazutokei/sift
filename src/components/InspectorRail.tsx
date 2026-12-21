@@ -263,11 +263,11 @@ export function InspectorRail({
             Pin up to 9 folders to move files with keys 1–9
           </div>
         ) : (
-          <div className="space-y-1">
+          <div className="divide-y divide-white/[0.08]">
             {pinnedDestinations.map((dest, idx) => (
               <div
                 key={dest.id}
-                className="flex items-center gap-1 rounded-lg border border-white/[0.08] bg-[#19191b] p-1"
+                className="flex items-center gap-1 py-1"
               >
                 <button
                   type="button"

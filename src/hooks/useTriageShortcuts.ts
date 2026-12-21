@@ -33,6 +33,8 @@ export function useTriageShortcuts(options: UseTriageShortcutsOptions): void {
       if (isEditableTarget(event.target)) return;
 
       const key = event.key;
+      if (event.repeat && key !== 'ArrowLeft' && key !== 'ArrowRight') return;
+      if (document.querySelector('[role="dialog"]')) return;
       if (key >= '1' && key <= '9') {
         event.preventDefault();
         optionsRef.current.onMoveToSlot(Number(key) - 1);

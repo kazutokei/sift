@@ -15,6 +15,7 @@ interface SettingsPopoverProps {
       >
     >,
   ) => void;
+  onClearRecent: () => void;
   onOpenSetup?: () => void;
 }
 
@@ -51,7 +52,7 @@ function ToggleSwitch({
   );
 }
 
-export function SettingsPopover({ config, onUpdateSettings, onOpenSetup }: SettingsPopoverProps) {
+export function SettingsPopover({ config, onUpdateSettings, onClearRecent, onOpenSetup }: SettingsPopoverProps) {
   const [open, setOpen] = useState(false);
   const [mbDraft, setMbDraft] = useState(
     String(Math.max(1, Math.round(config.largeFileThresholdBytes / BYTES_PER_MB))),
@@ -131,7 +132,7 @@ export function SettingsPopover({ config, onUpdateSettings, onOpenSetup }: Setti
         <div
           role="dialog"
           aria-label="Scan settings"
-          className="absolute right-0 top-10 z-50 w-72 rounded-xl border border-white/[0.10] bg-[#19191b] p-4 shadow-2xl shadow-black/60"
+          className="absolute right-0 top-10 z-50 max-h-[calc(100vh-5rem)] w-72 overflow-y-auto rounded-xl border border-white/[0.10] bg-[#19191b] p-4 shadow-2xl shadow-black/60"
         >
           <h3 className="mb-3 text-[13px] font-medium text-[#ededed]">Scan settings</h3>
 
@@ -219,6 +220,15 @@ export function SettingsPopover({ config, onUpdateSettings, onOpenSetup }: Setti
                 onChange={(checked) => onUpdateSettings({ skipSystemJunk: checked })}
               />
             </div>
+
+            <button
+              type="button"
+              disabled={!config.recentFolders.length}
+              onClick={onClearRecent}
+              className="text-xs text-[#a1a1a6] hover:text-white disabled:opacity-50"
+            >
+              {config.recentFolders.length ? 'Clear recent folders' : 'No recent folders'}
+            </button>
 
             {onOpenSetup && (
               <div className="border-t border-white/[0.08] pt-3">

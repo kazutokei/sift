@@ -76,6 +76,8 @@ describe('useTriageShortcuts', () => {
     const target = getByTestId('outside');
     target.focus();
 
+    fireEvent.keyDown(target, { key: 'Delete', repeat: true });
+    fireEvent.keyDown(target, { key: '1', repeat: true });
     for (let slot = 1; slot <= 9; slot += 1) {
       fireEvent.keyDown(target, { key: String(slot) });
     }
