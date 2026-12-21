@@ -433,9 +433,37 @@ pub fn trash_files(sources: &[String]) -> TrashResult {
                 reclaimed_bytes = reclaimed_bytes.saturating_add(size);
             }
             Err(e) => {
+                let err_str = e.to_string();
+                #[cfg(target_os = "windows")]
+                if err_str.contains("0x80270021")
+                    || err_str
+                        .to_ascii_lowercase()
+                        .contains("access denied to the source")
+                {
+                    match sh_recycle_file(path) {
+                        Ok(()) => {
+                            trashed.push(src_str.clone());
+                            reclaimed_bytes = reclaimed_bytes.saturating_add(size);
+                            continue;
+                        }
+                        Err(fallback_err) => {
+                            failed.push(FileOpError {
+                                path: src_str.clone(),
+                                message: format!("Could not move to Recycle Bin: {fallback_err}"),
+                                not_found: !path.exists(),
+                            });
+                            continue;
+                        }
+                    }
+                }
+                let clean_msg = if err_str.contains("0x80270021") {
+                    "Access denied when moving file to the Recycle Bin. Close any app using it and try again.".to_string()
+                } else {
+                    err_str
+                };
                 failed.push(FileOpError {
                     path: src_str.clone(),
-                    message: e.to_string(),
+                    message: clean_msg,
                     not_found: !path.exists(),
                 });
             }
@@ -446,6 +474,62 @@ pub fn trash_files(sources: &[String]) -> TrashResult {
         trashed,
         reclaimed_bytes,
         failed,
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn sh_recycle_file(path: &Path) -> Result<(), String> {
+    use std::ffi::c_void;
+    use std::os::windows::ffi::OsStrExt;
+    use std::ptr;
+
+    #[repr(C)]
+    struct ShFileOpStructW {
+        hwnd: *mut c_void,
+        w_func: u32,
+        p_from: *const u16,
+        p_to: *const u16,
+        f_flags: u16,
+        f_any_operations_aborted: i32,
+        h_name_mappings: *mut c_void,
+        lpsz_progress_title: *const u16,
+    }
+
+    #[link(name = "shell32")]
+    extern "system" {
+        fn SHFileOperationW(lp_file_op: *mut ShFileOpStructW) -> i32;
+    }
+
+    const FO_DELETE: u32 = 0x0003;
+    const FOF_SILENT: u16 = 0x0004;
+    const FOF_NOCONFIRMATION: u16 = 0x0010;
+    const FOF_ALLOWUNDO: u16 = 0x0040;
+    const FOF_NOERRORUI: u16 = 0x0400;
+
+    let display = path.to_string_lossy();
+    let clean = display.strip_prefix(r"\\?\").unwrap_or(&display);
+    let mut wide: Vec<u16> = std::ffi::OsStr::new(clean).encode_wide().collect();
+    wide.push(0);
+    wide.push(0); // double-NUL terminated list required by SHFileOperationW
+
+    let mut op = ShFileOpStructW {
+        hwnd: ptr::null_mut(),
+        w_func: FO_DELETE,
+        p_from: wide.as_ptr(),
+        p_to: ptr::null(),
+        f_flags: FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT | FOF_NOERRORUI,
+        f_any_operations_aborted: 0,
+        h_name_mappings: ptr::null_mut(),
+        lpsz_progress_title: ptr::null(),
+    };
+
+    let code = unsafe { SHFileOperationW(&mut op) };
+    if code == 0 && op.f_any_operations_aborted == 0 {
+        Ok(())
+    } else if op.f_any_operations_aborted != 0 {
+        Err("Operation was aborted by Windows.".to_string())
+    } else {
+        Err(format!("Windows shell error code {code:#x}"))
     }
 }
 
