@@ -31,6 +31,19 @@ Both screenshots show the Sift interface with sample data.
 | Rapid Triage | R | Edit the filename |
 | Rapid Triage | Delete | Send the current file to the Recycle Bin |
 
+## Supported inline previews
+
+Preview files directly inside Sift before deciding to keep, move, rename, or recycle — without opening external apps or locking files on Windows:
+
+- **Images:** `.png`, `.jpg`, `.jpeg`, `.jfif`, `.jpe`, `.webp`, `.gif`, `.bmp`, `.ico`, `.cur`, `.svg`, `.avif`, `.apng`, `.heic`/`.heif` (with Windows HEIF codec), plus embedded previews for **Photoshop (`.psd`)** and **Camera RAW (`.cr2`, `.nef`, `.arw`, `.dng`)**.
+- **PDF & Illustrator:** Inline canvas PDF viewer with page navigation and zoom for `.pdf` and PDF-compatible `.ai` files.
+- **Office & Documents:** `.docx`, `.odt`, `.rtf`, `.xlsx`/`.ods` (multi-sheet table view), `.pptx`/`.odp` (slide cards), and quick text extract for legacy `.doc`/`.xls`/`.ppt`.
+- **Tables & Markdown:** Scrollable table view for `.csv`/`.tsv` and rendered view for `.md`/`.mdx` (each with a **Raw text** toggle).
+- **Fonts:** Live specimen preview for `.ttf`, `.otf`, `.woff`, and `.woff2`.
+- **Media:** Inline video (`.mp4`, `.webm`, `.mov`, `.mkv`, `.m4v`, `.ogv`) and audio (`.mp3`, `.wav`, `.ogg`, `.flac`, `.m4a`, `.aac`, `.opus`, `.weba`) players.
+- **Archives & Packages:** File-list inspection without extracting for `.zip`, `.tar`, `.tar.gz`, `.tgz`, `.jar`, `.apk`, `.cbz`, `.epub`, `.vsix`, `.whl`, `.nupkg`, `.crx`, `.xpi`, `.mcpack`, `.mcworld`.
+- **Text, Code & Misc:** Plain-text preview (capped at 64 KB) for code, configs, logs, diffs, subtitles (`.srt`, `.vtt`, `.ass`), emails (`.eml`), calendar invites (`.ics`), contacts (`.vcf`), and web shortcuts (`.url`).
+
 ## Recovery and privacy
 
 - **Undo** works across folders during the session. To restore recycled items, click **Recycled** in the toolbar and choose **Open Recycle Bin**. The byte count measures files sent there. Disk space may still be occupied.
@@ -41,7 +54,7 @@ Both screenshots show the Sift interface with sample data.
 
 ## Install on Windows x64
 
-1. Open [Releases](https://github.com/kazutokei/sift/releases). If no build is published yet, follow the source instructions below.
+1. Open [Releases](https://github.com/kazutokei/sift/releases) and choose the latest release.
 2. Download either the MSI or the NSIS `-setup.exe` and the matching `SHA256SUMS.txt`. The workflow produces unsigned installers.
 3. In PowerShell, run `Get-FileHash -Algorithm SHA256 .\installer.msi` using the downloaded filename. Compare the result with the entry for that file before running the installer.
 4. Complete setup and use the folder access check on a local folder. Reopen it from **Settings → Privacy, terms & access check**.
