@@ -196,6 +196,24 @@ async fn get_zip_preview(path: String) -> Result<preview::ZipPreview, String> {
 }
 
 #[tauri::command]
+async fn get_document_preview(path: String) -> Result<preview::DocumentPreview, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        preview::read_document_preview(std::path::Path::new(&path))
+    })
+    .await
+    .map_err(|e| format!("Preview task failed: {e}"))?
+}
+
+#[tauri::command]
+async fn get_embedded_image_preview(path: String) -> Result<preview::EmbeddedImagePreview, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        preview::read_embedded_image_preview(std::path::Path::new(&path))
+    })
+    .await
+    .map_err(|e| format!("Preview task failed: {e}"))?
+}
+
+#[tauri::command]
 async fn move_files(
     state: State<'_, Mutex<file_ops::UndoStack>>,
     sources: Vec<String>,
@@ -348,6 +366,8 @@ pub fn run() {
             cancel_scan,
             get_text_preview,
             get_zip_preview,
+            get_document_preview,
+            get_embedded_image_preview,
             move_files,
             rename_file,
             trash_files,

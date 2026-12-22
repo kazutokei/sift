@@ -5,6 +5,8 @@ import type {
   AccessCheckResult,
   AppConfig,
   DefaultFolders,
+  DocumentPreview,
+  EmbeddedImagePreview,
   FileOpResult,
   ScanOptions,
   ScanProgress,
@@ -51,6 +53,14 @@ export function getTextPreview(path: string): Promise<TextPreview> {
 
 export function getZipPreview(path: string): Promise<ZipPreview> {
   return invoke<ZipPreview>('get_zip_preview', { path });
+}
+
+export function getDocumentPreview(path: string): Promise<DocumentPreview> {
+  return invoke<DocumentPreview>('get_document_preview', { path });
+}
+
+export function getEmbeddedImagePreview(path: string): Promise<EmbeddedImagePreview> {
+  return invoke<EmbeddedImagePreview>('get_embedded_image_preview', { path });
 }
 
 export function moveFiles(

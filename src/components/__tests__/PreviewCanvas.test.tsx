@@ -5,12 +5,27 @@ import type { ScannedFile } from '../../types/sift';
 
 const mockGetTextPreview = vi.fn();
 const mockGetZipPreview = vi.fn();
+const mockGetDocumentPreview = vi.fn();
+const mockGetEmbeddedImagePreview = vi.fn();
 const mockToAssetUrl = vi.fn((p: string) => `asset://localhost/${encodeURIComponent(p)}`);
 
 vi.mock('../../lib/tauri', () => ({
   getTextPreview: (...args: unknown[]) => mockGetTextPreview(...args),
   getZipPreview: (...args: unknown[]) => mockGetZipPreview(...args),
+  getDocumentPreview: (...args: unknown[]) => mockGetDocumentPreview(...args),
+  getEmbeddedImagePreview: (...args: unknown[]) => mockGetEmbeddedImagePreview(...args),
   toAssetUrl: (p: string) => mockToAssetUrl(p),
+}));
+
+vi.mock('../PdfPreview', () => ({
+  PdfPreview: ({ fileName, filePath, onOpenFile }: { fileName: string; filePath: string; onOpenFile: (p: string) => void }) => (
+    <div data-testid="pdf-preview">
+      <span>PDF · {fileName}</span>
+      <button type="button" onClick={() => onOpenFile(filePath)}>
+        Open in default app
+      </button>
+    </div>
+  ),
 }));
 
 import { PreviewCanvas } from '../PreviewCanvas';
@@ -90,9 +105,81 @@ describe('PreviewCanvas', () => {
         onRevealFile={onRevealFile}
       />,
     );
-    expect(container.querySelector('iframe')).toBeInTheDocument();
+    expect(screen.getByTestId('pdf-preview')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: /open in default app/i }));
     expect(onOpenFile).toHaveBeenCalledWith('C:\\Downloads\\report.pdf');
+
+    // 4b. JFIF & WebP images
+    rerender(
+      <PreviewCanvas
+        file={makeFile('meme.jfif', 'jfif', 'mediaAssets')}
+        onMediaMetadata={onMediaMetadata}
+        onOpenFile={onOpenFile}
+        onRevealFile={onRevealFile}
+      />,
+    );
+    expect(screen.getByRole('img', { name: 'meme.jfif' })).toBeInTheDocument();
+
+    // 4c. DOCX document preview
+    mockGetDocumentPreview.mockResolvedValueOnce({
+      format: 'docx',
+      text: 'Quarterly summary paragraph',
+      slides: null,
+      sheets: null,
+      truncated: false,
+      note: null,
+    });
+    rerender(
+      <PreviewCanvas
+        file={makeFile('report.docx', 'docx', 'documents')}
+        onMediaMetadata={onMediaMetadata}
+        onOpenFile={onOpenFile}
+        onRevealFile={onRevealFile}
+      />,
+    );
+    await waitFor(() => {
+      expect(screen.getByText(/Quarterly summary paragraph/)).toBeInTheDocument();
+    });
+
+    // 4d. XLSX spreadsheet preview
+    mockGetDocumentPreview.mockResolvedValueOnce({
+      format: 'xlsx',
+      text: null,
+      slides: null,
+      sheets: [{ name: 'Budget', rows: [['Item', 'Cost'], ['Laptop', '999']], truncated: false }],
+      truncated: false,
+      note: null,
+    });
+    rerender(
+      <PreviewCanvas
+        file={makeFile('budget.xlsx', 'xlsx', 'documents')}
+        onMediaMetadata={onMediaMetadata}
+        onOpenFile={onOpenFile}
+        onRevealFile={onRevealFile}
+      />,
+    );
+    await waitFor(() => {
+      expect(screen.getByText('Laptop')).toBeInTheDocument();
+    });
+
+    // 4e. PSD embedded preview
+    mockGetEmbeddedImagePreview.mockResolvedValueOnce({
+      dataUrl: 'data:image/jpeg;base64,/9j/4AAQ',
+      width: 1920,
+      height: 1080,
+      note: 'Photoshop embedded preview · 1920 × 1080',
+    });
+    rerender(
+      <PreviewCanvas
+        file={makeFile('poster.psd', 'psd', 'mediaAssets')}
+        onMediaMetadata={onMediaMetadata}
+        onOpenFile={onOpenFile}
+        onRevealFile={onRevealFile}
+      />,
+    );
+    await waitFor(() => {
+      expect(screen.getByRole('img', { name: 'poster.psd' })).toBeInTheDocument();
+    });
 
     // 5. Text / Code with truncation banner
     mockGetTextPreview.mockResolvedValueOnce({

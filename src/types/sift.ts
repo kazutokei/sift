@@ -127,6 +127,33 @@ export interface ZipPreview {
   truncated: boolean;
 }
 
+export interface SlidePreview {
+  index: number;
+  lines: string[];
+}
+
+export interface SheetPreview {
+  name: string;
+  rows: string[][];
+  truncated: boolean;
+}
+
+export interface DocumentPreview {
+  format: string;
+  text: string | null;
+  slides: SlidePreview[] | null;
+  sheets: SheetPreview[] | null;
+  truncated: boolean;
+  note: string | null;
+}
+
+export interface EmbeddedImagePreview {
+  dataUrl: string;
+  width: number | null;
+  height: number | null;
+  note: string | null;
+}
+
 export type UndoKind = 'move' | 'rename';
 
 export interface UndoItem {

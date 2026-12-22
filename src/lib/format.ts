@@ -63,12 +63,18 @@ export const IMAGE_EXTENSIONS = new Set([
   'png',
   'jpg',
   'jpeg',
+  'jfif',
+  'jpe',
   'webp',
   'gif',
   'bmp',
   'ico',
+  'cur',
   'svg',
   'avif',
+  'apng',
+  'heic',
+  'heif',
 ]);
 
 export function isImageExtension(ext: string): boolean {

@@ -101,14 +101,25 @@ pub fn classify_extension(file_name: &str, ext: &str) -> FileCategory {
     let normalized = ext.trim_start_matches('.').to_ascii_lowercase();
     match normalized.as_str() {
         "exe" | "msi" | "msix" | "dmg" => FileCategory::Installers,
-        "zip" | "rar" | "7z" | "gz" => FileCategory::Archives,
-        "png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp" | "ico" | "svg" | "avif" | "tiff"
-        | "tif" | "mp4" | "webm" | "mov" | "mkv" | "avi" | "mp3" | "wav" | "ogg" | "flac"
-        | "m4a" | "aac" | "ttf" | "otf" | "woff" | "woff2" | "psd" | "ai" | "fig" | "sketch"
-        | "blend" | "fbx" | "obj" | "glb" | "gltf" | "stl" => FileCategory::MediaAssets,
-        "pdf" | "doc" | "docx" | "xls" | "xlsx" | "ppt" | "pptx" | "odt" | "rtf" | "txt"
-        | "md" | "json" | "csv" | "xml" | "yaml" | "yml" | "toml" | "js" | "ts" | "tsx"
-        | "jsx" | "py" | "rs" | "html" | "css" | "log" | "sql" | "sh" | "ps1" => {
+        "zip" | "rar" | "7z" | "gz" | "tar" | "tgz" | "jar" | "apk" | "cbz" | "vsix" | "whl"
+        | "nupkg" | "crx" | "xpi" | "mcpack" | "mcworld" => FileCategory::Archives,
+        "png" | "jpg" | "jpeg" | "jfif" | "jpe" | "webp" | "gif" | "bmp" | "ico" | "cur"
+        | "svg" | "avif" | "apng" | "heic" | "heif" | "tiff" | "tif" | "cr2" | "nef" | "arw"
+        | "dng" | "mp4" | "webm" | "mov" | "mkv" | "m4v" | "ogv" | "avi" | "mp3" | "wav"
+        | "ogg" | "flac" | "m4a" | "aac" | "opus" | "weba" | "ttf" | "otf" | "woff" | "woff2"
+        | "psd" | "ai" | "fig" | "sketch" | "blend" | "fbx" | "obj" | "mtl" | "glb" | "gltf"
+        | "stl" => FileCategory::MediaAssets,
+        "pdf" | "doc" | "docx" | "xls" | "xlsx" | "ppt" | "pptx" | "odt" | "ods" | "odp"
+        | "rtf" | "epub" | "eml" | "ics" | "vcf" | "url" | "txt" | "md" | "mdx" | "rst"
+        | "adoc" | "org" | "tex" | "bib" | "json" | "jsonl" | "ndjson" | "geojson" | "csv"
+        | "tsv" | "xml" | "kml" | "gpx" | "yaml" | "yml" | "toml" | "ini" | "cfg" | "conf"
+        | "env" | "properties" | "reg" | "inf" | "diff" | "patch" | "js" | "ts" | "tsx"
+        | "jsx" | "py" | "rs" | "go" | "java" | "c" | "cpp" | "h" | "hpp" | "cs" | "rb"
+        | "php" | "swift" | "kt" | "lua" | "dart" | "scala" | "zig" | "nim" | "ex" | "exs"
+        | "erl" | "clj" | "groovy" | "pl" | "pm" | "proto" | "graphql" | "gql" | "prisma"
+        | "tf" | "tfvars" | "hcl" | "nix" | "cmake" | "gradle" | "vue" | "svelte" | "html"
+        | "css" | "scss" | "less" | "log" | "sql" | "sh" | "bash" | "zsh" | "fish" | "ps1"
+        | "bat" | "cmd" | "awk" | "srt" | "vtt" | "ass" | "ssa" | "nfo" => {
             FileCategory::Documents
         }
         _ => FileCategory::Other,

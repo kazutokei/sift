@@ -1,6 +1,6 @@
 [package]
 name = "sift"
-version = "0.1.0"
+version = "0.1.1"
 description = "Sift - local file triage desktop app"
 authors = ["Sift"]
 edition = "2021"
@@ -23,6 +23,7 @@ rayon = "1"
 sha2 = "0.10"
 trash = "5"
 zip = "2"
+flate2 = "1"
 dirs = "6"
 
 [dev-dependencies]
