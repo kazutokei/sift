@@ -100,7 +100,7 @@ describe('QuickSweep live preview', () => {
       const previewPane = screen.getByLabelText('Quick preview');
       expect(within(previewPane).getByText('alpha.png')).toBeInTheDocument();
 
-      const rows = screen.getAllByRole('row');
+      const rows = within(screen.getByRole('listbox', { name: 'Files' })).getAllByRole('option');
       fireEvent.click(rows[1]);
       expect(within(previewPane).getByText('beta.png')).toBeInTheDocument();
 

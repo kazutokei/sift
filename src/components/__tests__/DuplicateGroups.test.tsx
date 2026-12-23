@@ -1,5 +1,5 @@
 import '@testing-library/jest-dom/vitest';
-import { fireEvent, render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, within } from '@testing-library/react';
 import { useState } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 import type { DuplicateGroup, ScanResult, ScannedFile } from '../../types/sift';
@@ -149,7 +149,7 @@ describe('QuickSweep multi-select', () => {
       );
 
       // Click first row (a.txt) to set anchor, then Shift+Click third row (c.txt)
-      const rows = screen.getAllByRole('row');
+      const rows = within(screen.getByRole('listbox', { name: 'Files' })).getAllByRole('option');
       fireEvent.click(rows[0]);
       fireEvent.click(rows[2], { shiftKey: true });
 

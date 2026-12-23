@@ -27,28 +27,33 @@ export function FontPreview({ assetUrl, fileName, extension }: FontPreviewProps)
       return;
     }
 
+    const controller = new AbortController();
     const name = `SiftPreviewFont_${++fontCounter}`;
-    const face = new FontFace(name, `url("${assetUrl}")`);
 
-    face
-      .load()
-      .then((loaded) => {
+    (async () => {
+      try {
+        const res = await fetch(assetUrl, { signal: controller.signal });
+        if (!res.ok) throw new Error('Could not read font');
+        const buffer = await res.arrayBuffer();
+        if (cancelled) return;
+        const face = new FontFace(name, buffer);
+        const loaded = await face.load();
         if (cancelled) return;
         loadedFace = loaded;
         document.fonts.add(loaded);
         setFamily(name);
-      })
-      .catch(() => {
+      } catch {
         if (!cancelled) {
           setError('Could not load font file for preview.');
         }
-      })
-      .finally(() => {
+      } finally {
         if (!cancelled) setLoading(false);
-      });
+      }
+    })();
 
     return () => {
       cancelled = true;
+      controller.abort();
       if (loadedFace) {
         document.fonts.delete(loadedFace);
       }

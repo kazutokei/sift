@@ -72,11 +72,17 @@ export function SettingsPopover({ config, onUpdateSettings, onClearRecent, onOpe
     if (!open) return;
     const handleOutside = (e: MouseEvent) => {
       if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
+        commitThreshold();
+        commitDays();
         setOpen(false);
       }
     };
     const handleEsc = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setOpen(false);
+      if (e.key === 'Escape') {
+        commitThreshold();
+        commitDays();
+        setOpen(false);
+      }
     };
     document.addEventListener('mousedown', handleOutside);
     document.addEventListener('keydown', handleEsc);
@@ -84,7 +90,7 @@ export function SettingsPopover({ config, onUpdateSettings, onClearRecent, onOpe
       document.removeEventListener('mousedown', handleOutside);
       document.removeEventListener('keydown', handleEsc);
     };
-  }, [open]);
+  });
 
   const commitThreshold = () => {
     const parsed = Number.parseInt(mbDraft, 10);
@@ -93,6 +99,7 @@ export function SettingsPopover({ config, onUpdateSettings, onClearRecent, onOpe
       return;
     }
     const clamped = Math.min(parsed, 100_000);
+    setMbDraft(String(clamped));
     const bytes = clamped * BYTES_PER_MB;
     if (bytes !== config.largeFileThresholdBytes) {
       onUpdateSettings({ largeFileThresholdBytes: bytes });
@@ -106,6 +113,7 @@ export function SettingsPopover({ config, onUpdateSettings, onClearRecent, onOpe
       return;
     }
     const clamped = Math.min(parsed, 3650);
+    setDaysDraft(String(clamped));
     if (clamped !== config.staleDaysThreshold) {
       onUpdateSettings({ staleDaysThreshold: clamped });
     }

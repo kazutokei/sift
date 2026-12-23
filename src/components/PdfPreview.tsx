@@ -36,9 +36,28 @@ export function PdfPreview({
   const [numPages, setNumPages] = useState(0);
   const [pageNum, setPageNum] = useState(1);
   const [zoomed, setZoomed] = useState(false);
+  const [containerWidth, setContainerWidth] = useState(640);
   const [loading, setLoading] = useState(true);
   const [rendering, setRendering] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const ro = new ResizeObserver((entries) => {
+      const nextWidth = Math.max(Math.floor(entries[0]?.contentRect.width ?? 640) - 32, 240);
+      if (timer !== null) clearTimeout(timer);
+      timer = setTimeout(() => {
+        setContainerWidth((prev) => (Math.abs(prev - nextWidth) >= 16 ? nextWidth : prev));
+      }, 120);
+    });
+    ro.observe(el);
+    return () => {
+      if (timer !== null) clearTimeout(timer);
+      ro.disconnect();
+    };
+  }, []);
 
   // Load PDF document bytes via fetch so Windows never holds a file handle lock.
   useEffect(() => {
@@ -97,16 +116,21 @@ export function PdfPreview({
 
     let cancelled = false;
     let renderTask: pdfjsLib.RenderTask | null = null;
+    let activePage: pdfjsLib.PDFPageProxy | null = null;
+    setError(null);
     setRendering(true);
 
     (async () => {
       try {
         const page = await pdf.getPage(pageNum);
+        activePage = page;
         if (cancelled) return;
 
         const baseViewport = page.getViewport({ scale: 1 });
-        const containerWidth = Math.max((containerRef.current?.clientWidth ?? 640) - 32, 240);
-        const fitScale = Math.min(containerWidth / baseViewport.width, compact ? 1.25 : 1.8);
+        const widthBasis = containerRef.current
+          ? Math.max(containerRef.current.clientWidth - 32, 240)
+          : containerWidth;
+        const fitScale = Math.min(widthBasis / baseViewport.width, compact ? 1.25 : 1.8);
         const displayScale = zoomed ? fitScale * 1.6 : fitScale;
         const dpr = Math.min(window.devicePixelRatio || 1, 2);
 
@@ -130,6 +154,13 @@ export function PdfPreview({
           setError(err instanceof Error ? err.message : 'Failed to render PDF page');
         }
       } finally {
+        if (activePage) {
+          try {
+            activePage.cleanup();
+          } catch {
+            // Ignore cleanup errors.
+          }
+        }
         if (!cancelled) setRendering(false);
       }
     })();
@@ -143,8 +174,10 @@ export function PdfPreview({
           // Ignore cancellation errors.
         }
       }
+      canvas.width = 0;
+      canvas.height = 0;
     };
-  }, [numPages, pageNum, zoomed, compact]);
+  }, [numPages, pageNum, zoomed, compact, containerWidth]);
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
@@ -208,15 +241,15 @@ export function PdfPreview({
 
       <div
         ref={containerRef}
-        className="relative flex min-h-0 flex-1 items-start justify-center overflow-auto bg-[#0f0f10] p-4"
+        className="relative flex min-h-0 flex-1 overflow-auto bg-[#0f0f10] p-4"
       >
         {loading ? (
-          <div className="flex h-full items-center justify-center gap-2 text-xs text-[#85858b]">
+          <div className="m-auto flex items-center justify-center gap-2 text-xs text-[#94949b]">
             <Loader2 className="h-4 w-4 animate-spin text-[#a1a1a6]" />
             <span>Rendering PDF</span>
           </div>
         ) : error ? (
-          <div className="flex h-full flex-col items-center justify-center gap-2 text-center text-xs text-[#85858b]">
+          <div className="m-auto flex flex-col items-center justify-center gap-2 text-center text-xs text-[#94949b]">
             <p className="max-w-sm text-[#a1a1a6]">
               Could not render inline preview ({error}).
             </p>
@@ -230,7 +263,7 @@ export function PdfPreview({
             </button>
           </div>
         ) : (
-          <div className="relative">
+          <div className="relative m-auto">
             <canvas
               ref={canvasRef}
               aria-label={`PDF page ${pageNum} of ${fileName}`}

@@ -105,7 +105,9 @@ describe('PreviewCanvas', () => {
         onRevealFile={onRevealFile}
       />,
     );
-    expect(screen.getByTestId('pdf-preview')).toBeInTheDocument();
+    await waitFor(() => {
+      expect(screen.getByTestId('pdf-preview')).toBeInTheDocument();
+    });
     fireEvent.click(screen.getByRole('button', { name: /open in default app/i }));
     expect(onOpenFile).toHaveBeenCalledWith('C:\\Downloads\\report.pdf');
 
@@ -180,6 +182,25 @@ describe('PreviewCanvas', () => {
     await waitFor(() => {
       expect(screen.getByRole('img', { name: 'poster.psd' })).toBeInTheDocument();
     });
+
+    // 4f. CSV with mid-field quotes & wide body row
+    mockGetTextPreview.mockResolvedValueOnce({
+      content: 'Item\n12" Monitor,299,In stock\n',
+      truncated: false,
+      totalBytes: 30,
+    });
+    rerender(
+      <PreviewCanvas
+        file={makeFile('items.csv', 'csv', 'documents')}
+        onMediaMetadata={onMediaMetadata}
+        onOpenFile={onOpenFile}
+        onRevealFile={onRevealFile}
+      />,
+    );
+    await waitFor(() => {
+      expect(screen.getByText('12" Monitor')).toBeInTheDocument();
+    });
+    expect(screen.getByText('In stock')).toBeInTheDocument();
 
     // 5. Text / Code with truncation banner
     mockGetTextPreview.mockResolvedValueOnce({

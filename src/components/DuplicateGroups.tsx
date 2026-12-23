@@ -8,6 +8,7 @@ interface DuplicateGroupsProps {
   selectedPaths: Set<string>;
   previewedPath?: string | null;
   onPreviewFile?: (path: string) => void;
+  onHoverFile?: (path: string) => void;
   onToggleSelect: (path: string) => void;
   onSelectPaths: (paths: string[]) => void;
   onOpenFile: (path: string) => void;
@@ -39,6 +40,7 @@ export function DuplicateGroups({
   selectedPaths,
   previewedPath = null,
   onPreviewFile,
+  onHoverFile,
   onToggleSelect,
   onSelectPaths,
   onOpenFile,
@@ -129,7 +131,7 @@ export function DuplicateGroups({
                   <div
                     key={file.path}
                     onClick={() => onPreviewFile?.(file.path)}
-                    onMouseEnter={() => onPreviewFile?.(file.path)}
+                    onMouseEnter={() => onHoverFile?.(file.path)}
                     className={`relative flex cursor-pointer items-center gap-3 px-4 py-2 transition-colors duration-150 ${
                       isPreviewed
                         ? 'bg-[#232325]'
@@ -168,6 +170,10 @@ export function DuplicateGroups({
                         src={toAssetUrl(file.path)}
                         alt=""
                         loading="lazy"
+                        decoding="async"
+                        onError={(e) => {
+                          e.currentTarget.style.display = 'none';
+                        }}
                         className="h-9 w-9 shrink-0 rounded-md border border-white/[0.08] bg-[#141415] object-cover"
                       />
                     ) : (

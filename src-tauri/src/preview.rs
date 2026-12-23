@@ -7,8 +7,12 @@ use zip::ZipArchive;
 
 pub const MAX_TEXT_PREVIEW_BYTES: usize = 65_536;
 pub const MAX_ZIP_PREVIEW_ENTRIES: usize = 200;
+pub const MAX_ARCHIVE_SCAN_ENTRIES: usize = 10_000;
 pub const MAX_XML_ENTRY_BYTES: u64 = 4 * 1024 * 1024;
+pub const MAX_PREVIEW_XML_TOTAL_BYTES: u64 = 16 * 1024 * 1024;
 pub const MAX_DOC_TEXT_CHARS: usize = 65_536;
+pub const MAX_CELL_CHARS: usize = 512;
+pub const MAX_PREVIEW_OUTPUT_BYTES: usize = 512 * 1024;
 pub const MAX_XLSX_SHEETS: usize = 3;
 pub const MAX_XLSX_ROWS: usize = 100;
 pub const MAX_XLSX_COLS: usize = 20;
@@ -75,11 +79,13 @@ pub struct EmbeddedImagePreview {
 
 /// Read up to `MAX_TEXT_PREVIEW_BYTES` bytes from `path` and decode lossily as UTF-8.
 pub fn read_text_preview(path: &Path) -> Result<TextPreview, String> {
+    let meta = std::fs::symlink_metadata(path)
+        .map_err(|e| format!("Failed to read file metadata: {e}"))?;
+    if !meta.is_file() {
+        return Err("Only regular files can be previewed as text.".to_string());
+    }
     let file = File::open(path).map_err(|e| format!("Failed to open file: {e}"))?;
-    let total_bytes = file
-        .metadata()
-        .map_err(|e| format!("Failed to read file metadata: {e}"))?
-        .len();
+    let total_bytes = meta.len();
 
     let mut buf = Vec::with_capacity((total_bytes as usize).min(MAX_TEXT_PREVIEW_BYTES));
     file.take(MAX_TEXT_PREVIEW_BYTES as u64)
@@ -244,6 +250,49 @@ fn read_zip_entry_string(archive: &mut ZipArchive<File>, name: &str) -> Option<S
     Some(String::from_utf8_lossy(&buf).into_owned())
 }
 
+fn truncate_chars(mut s: String, max_chars: usize) -> (String, bool) {
+    if s.chars().count() <= max_chars {
+        return (s, false);
+    }
+    if let Some((idx, _)) = s.char_indices().nth(max_chars) {
+        s.truncate(idx);
+    }
+    (s, true)
+}
+
+fn push_bounded(out: &mut String, chunk: &str, max_bytes: usize) -> bool {
+    let remaining = max_bytes.saturating_sub(out.len());
+    if remaining == 0 {
+        return true;
+    }
+    if chunk.len() <= remaining {
+        out.push_str(chunk);
+        return false;
+    }
+    let mut end = remaining;
+    while end > 0 && !chunk.is_char_boundary(end) {
+        end -= 1;
+    }
+    out.push_str(&chunk[..end]);
+    true
+}
+
+fn read_zip_entry_string_budget(
+    archive: &mut ZipArchive<File>,
+    name: &str,
+    remaining_budget: &mut u64,
+) -> Option<String> {
+    if *remaining_budget == 0 {
+        return None;
+    }
+    let limit = MAX_XML_ENTRY_BYTES.min(*remaining_budget);
+    let entry = archive.by_name(name).ok()?;
+    let mut buf = Vec::new();
+    entry.take(limit).read_to_end(&mut buf).ok()?;
+    *remaining_budget = remaining_budget.saturating_sub(buf.len() as u64);
+    Some(String::from_utf8_lossy(&buf).into_owned())
+}
+
 fn decode_xml_entities(input: &str) -> String {
     if !input.contains('&') {
         return input.to_string();
@@ -253,29 +302,33 @@ fn decode_xml_entities(input: &str) -> String {
     let mut i = 0;
     while i < bytes.len() {
         if bytes[i] == b'&' {
-            if let Some(semi) = input[i..].find(';') {
-                let entity = &input[i + 1..i + semi];
-                let decoded = match entity {
-                    "amp" => Some('&'),
-                    "lt" => Some('<'),
-                    "gt" => Some('>'),
-                    "quot" => Some('"'),
-                    "apos" => Some('\''),
-                    "nbsp" => Some(' '),
-                    _ if entity.starts_with("#x") || entity.starts_with("#X") => {
-                        u32::from_str_radix(&entity[2..], 16)
-                            .ok()
-                            .and_then(char::from_u32)
+            // Bound semicolon scan to 16 bytes so malformed XML cannot trigger O(N^2) scans.
+            let window_end = (i + 16).min(bytes.len());
+            if let Some(semi_rel) = bytes[i + 1..window_end].iter().position(|&b| b == b';') {
+                let semi_pos = i + 1 + semi_rel;
+                if let Some(entity) = input.get(i + 1..semi_pos) {
+                    let decoded = match entity {
+                        "amp" => Some('&'),
+                        "lt" => Some('<'),
+                        "gt" => Some('>'),
+                        "quot" => Some('"'),
+                        "apos" => Some('\''),
+                        "nbsp" => Some(' '),
+                        _ if entity.starts_with("#x") || entity.starts_with("#X") => {
+                            u32::from_str_radix(&entity[2..], 16)
+                                .ok()
+                                .and_then(char::from_u32)
+                        }
+                        _ if entity.starts_with('#') => {
+                            entity[1..].parse::<u32>().ok().and_then(char::from_u32)
+                        }
+                        _ => None,
+                    };
+                    if let Some(ch) = decoded {
+                        out.push(ch);
+                        i = semi_pos + 1;
+                        continue;
                     }
-                    _ if entity.starts_with('#') => {
-                        entity[1..].parse::<u32>().ok().and_then(char::from_u32)
-                    }
-                    _ => None,
-                };
-                if let Some(ch) = decoded {
-                    out.push(ch);
-                    i += semi + 1;
-                    continue;
                 }
             }
         }
@@ -287,11 +340,24 @@ fn decode_xml_entities(input: &str) -> String {
 }
 
 fn extract_attr<'a>(tag: &'a str, attr: &str) -> Option<&'a str> {
-    let needle = format!("{attr}=\"");
-    let start = tag.find(&needle)? + needle.len();
-    let rest = &tag[start..];
-    let end = rest.find('"')?;
-    Some(&rest[..end])
+    let bytes = tag.as_bytes();
+    let mut search_from = 0;
+    while let Some(rel) = tag[search_from..].find(attr) {
+        let start = search_from + rel;
+        let has_leading_ws = start > 0 && bytes[start - 1].is_ascii_whitespace();
+        let after = start + attr.len();
+        if has_leading_ws && after + 1 < bytes.len() && bytes[after] == b'=' {
+            let quote = bytes[after + 1];
+            if quote == b'"' || quote == b'\'' {
+                let val_start = after + 2;
+                let rest = &tag[val_start..];
+                let end = rest.find(quote as char)?;
+                return Some(&rest[..end]);
+            }
+        }
+        search_from = after;
+    }
+    None
 }
 
 /// Extracts paragraph-structured text from OOXML (`word/document.xml` or `ppt/slides/slide*.xml`).
@@ -325,15 +391,19 @@ fn extract_ooxml_text(xml: &str, text_tag: &str, para_end_tag: &str) -> (String,
             let close_needle = format!("</{text_tag}>");
             if let Some(close_rel) = xml[content_start..].find(&close_needle) {
                 let raw = &xml[content_start..content_start + close_rel];
-                out.push_str(&decode_xml_entities(raw));
+                let decoded = decode_xml_entities(raw);
+                if push_bounded(&mut out, &decoded, MAX_DOC_TEXT_CHARS) {
+                    truncated = true;
+                    break;
+                }
                 pos = content_start + close_rel + close_needle.len();
                 continue;
+            } else {
+                break;
             }
         } else if tag_inner == para_end_tag {
-            if !out.ends_with("\n\n") && !out.is_empty() {
-                if !out.ends_with('\n') {
-                    out.push('\n');
-                }
+            if !out.ends_with("\n\n") && !out.is_empty() && !out.ends_with('\n') {
+                out.push('\n');
             }
         } else if tag_name == "w:tab" || tag_name == "a:tab" {
             out.push('\t');
@@ -432,13 +502,13 @@ fn read_pptx_preview(path: &Path) -> Result<DocumentPreview, String> {
         ZipArchive::new(file).map_err(|e| format!("Could not read PPTX archive: {e}"))?;
 
     let mut slide_entries: Vec<(usize, String)> = Vec::new();
-    for i in 0..archive.len() {
+    for i in 0..archive.len().min(MAX_ARCHIVE_SCAN_ENTRIES) {
         if let Ok(entry) = archive.by_index_raw(i) {
-            let name = entry.name().to_string();
+            let name = entry.name();
             if let Some(rest) = name.strip_prefix("ppt/slides/slide") {
                 if let Some(num_str) = rest.strip_suffix(".xml") {
                     if let Ok(num) = num_str.parse::<usize>() {
-                        slide_entries.push((num, name));
+                        slide_entries.push((num, name.to_string()));
                     }
                 }
             }
@@ -447,18 +517,28 @@ fn read_pptx_preview(path: &Path) -> Result<DocumentPreview, String> {
     slide_entries.sort_by_key(|(num, _)| *num);
 
     let total_slides = slide_entries.len();
-    let truncated = total_slides > MAX_PPTX_SLIDES;
+    let mut truncated = total_slides > MAX_PPTX_SLIDES;
     let mut slides = Vec::new();
+    let mut remaining_budget = MAX_PREVIEW_XML_TOTAL_BYTES;
+    let mut output_bytes = 0usize;
 
     for (num, name) in slide_entries.into_iter().take(MAX_PPTX_SLIDES) {
-        if let Some(xml) = read_zip_entry_string(&mut archive, &name) {
-            let (raw_text, _) = extract_ooxml_text(&xml, "a:t", "/a:p");
+        if output_bytes >= MAX_PREVIEW_OUTPUT_BYTES {
+            truncated = true;
+            break;
+        }
+        if let Some(xml) = read_zip_entry_string_budget(&mut archive, &name, &mut remaining_budget) {
+            let (raw_text, text_trunc) = extract_ooxml_text(&xml, "a:t", "/a:p");
+            if text_trunc {
+                truncated = true;
+            }
             let lines: Vec<String> = raw_text
                 .lines()
                 .map(str::trim)
                 .filter(|l| !l.is_empty())
                 .map(str::to_string)
                 .collect();
+            output_bytes = output_bytes.saturating_add(lines.iter().map(String::len).sum::<usize>());
             slides.push(SlidePreview { index: num, lines });
         }
     }
@@ -586,15 +666,29 @@ fn parse_xlsx_worksheet(xml: &str, shared: &[String]) -> (Vec<Vec<String>>, bool
                         .map(|e| &cell_body[v_start..v_start + e])
                         .unwrap_or("");
                     match cell_type {
-                        "s" => raw
-                            .trim()
-                            .parse::<usize>()
-                            .ok()
-                            .and_then(|idx| shared.get(idx))
-                            .cloned()
-                            .unwrap_or_default(),
+                        "s" => {
+                            let val = raw
+                                .trim()
+                                .parse::<usize>()
+                                .ok()
+                                .and_then(|idx| shared.get(idx))
+                                .cloned()
+                                .unwrap_or_default();
+                            let (capped, was_capped) = truncate_chars(val, MAX_CELL_CHARS);
+                            if was_capped {
+                                truncated = true;
+                            }
+                            capped
+                        }
                         "b" => if raw.trim() == "1" { "TRUE" } else { "FALSE" }.to_string(),
-                        _ => decode_xml_entities(raw),
+                        _ => {
+                            let (capped, was_capped) =
+                                truncate_chars(decode_xml_entities(raw), MAX_CELL_CHARS);
+                            if was_capped {
+                                truncated = true;
+                            }
+                            capped
+                        }
                     }
                 } else {
                     String::new()
@@ -633,21 +727,22 @@ fn read_xlsx_preview(path: &Path) -> Result<DocumentPreview, String> {
     let mut archive =
         ZipArchive::new(file).map_err(|e| format!("Could not read XLSX archive: {e}"))?;
 
-    let shared = read_zip_entry_string(&mut archive, "xl/sharedStrings.xml")
+    let mut remaining_budget = MAX_PREVIEW_XML_TOTAL_BYTES;
+    let shared = read_zip_entry_string_budget(&mut archive, "xl/sharedStrings.xml", &mut remaining_budget)
         .map(|xml| parse_xlsx_shared_strings(&xml))
         .unwrap_or_default();
-    let sheet_names = read_zip_entry_string(&mut archive, "xl/workbook.xml")
+    let sheet_names = read_zip_entry_string_budget(&mut archive, "xl/workbook.xml", &mut remaining_budget)
         .map(|xml| parse_xlsx_sheet_names(&xml))
         .unwrap_or_default();
 
     let mut sheet_entries: Vec<(usize, String)> = Vec::new();
-    for i in 0..archive.len() {
+    for i in 0..archive.len().min(MAX_ARCHIVE_SCAN_ENTRIES) {
         if let Ok(entry) = archive.by_index_raw(i) {
-            let name = entry.name().to_string();
+            let name = entry.name();
             if let Some(rest) = name.strip_prefix("xl/worksheets/sheet") {
                 if let Some(num_str) = rest.strip_suffix(".xml") {
                     if let Ok(num) = num_str.parse::<usize>() {
-                        sheet_entries.push((num, name));
+                        sheet_entries.push((num, name.to_string()));
                     }
                 }
             }
@@ -658,17 +753,28 @@ fn read_xlsx_preview(path: &Path) -> Result<DocumentPreview, String> {
     let total_sheets = sheet_entries.len();
     let mut any_truncated = total_sheets > MAX_XLSX_SHEETS;
     let mut sheets = Vec::new();
+    let mut output_bytes = 0usize;
 
     for (idx, (num, entry_name)) in sheet_entries
         .into_iter()
         .take(MAX_XLSX_SHEETS)
         .enumerate()
     {
-        if let Some(xml) = read_zip_entry_string(&mut archive, &entry_name) {
+        if output_bytes >= MAX_PREVIEW_OUTPUT_BYTES {
+            any_truncated = true;
+            break;
+        }
+        if let Some(xml) = read_zip_entry_string_budget(&mut archive, &entry_name, &mut remaining_budget) {
             let (rows, trunc) = parse_xlsx_worksheet(&xml, &shared);
             if trunc {
                 any_truncated = true;
             }
+            output_bytes = output_bytes.saturating_add(
+                rows.iter()
+                    .flat_map(|r| r.iter())
+                    .map(String::len)
+                    .sum::<usize>(),
+            );
             let display_name = sheet_names
                 .get(idx)
                 .cloned()
@@ -757,14 +863,22 @@ fn read_rtf_preview(path: &Path) -> Result<DocumentPreview, String> {
                 i += 1;
                 continue;
             }
-            if next == b'\'' && i + 2 < bytes.len() {
-                let hex = &raw[i + 1..i + 3];
-                if let Ok(val) = u8::from_str_radix(hex, 16) {
-                    if skip_depth.is_none() {
-                        out.push(val as char);
+            if next == b'\'' {
+                if i + 2 < bytes.len()
+                    && bytes[i + 1].is_ascii_hexdigit()
+                    && bytes[i + 2].is_ascii_hexdigit()
+                {
+                    if let Some(hex) = raw.get(i + 1..i + 3) {
+                        if let Ok(val) = u8::from_str_radix(hex, 16) {
+                            if skip_depth.is_none() {
+                                out.push(val as char);
+                            }
+                        }
                     }
+                    i += 3;
+                } else {
+                    i += 1;
                 }
-                i += 3;
                 continue;
             }
             if next == b'~' {
@@ -1029,7 +1143,11 @@ fn read_ods_preview(path: &Path) -> Result<DocumentPreview, String> {
                         break;
                     };
                     let lines = strip_xml_tags_to_lines(&row_block[inner_start..inner_start + c_close_rel]);
-                    (lines.join(" "), inner_start + c_close_rel + 19)
+                    let (capped, was_capped) = truncate_chars(lines.join(" "), MAX_CELL_CHARS);
+                    if was_capped {
+                        sheet_trunc = true;
+                    }
+                    (capped, inner_start + c_close_rel + 19)
                 };
 
                 // Skip huge trailing empty repeated cells.
@@ -1170,7 +1288,7 @@ fn find_largest_embedded_jpeg(data: &[u8], min_len: usize) -> Option<&[u8]> {
                 if data[j] == 0xFF && data[j + 1] == 0xD9 {
                     let candidate = &data[i..j + 2];
                     if candidate.len() >= min_len
-                        && best.map_or(true, |prev| candidate.len() > prev.len())
+                        && best.is_none_or(|prev| candidate.len() > prev.len())
                     {
                         best = Some(candidate);
                     }
@@ -1228,7 +1346,7 @@ fn read_psd_preview(path: &Path) -> Result<EmbeddedImagePreview, String> {
         let resource_id = u16::from_be_bytes([buf[pos + 4], buf[pos + 5]]);
         let name_len = buf[pos + 6] as usize;
         // Pascal string padded to even total length (including length byte).
-        let name_total = if (name_len + 1) % 2 == 0 {
+        let name_total = if (name_len + 1).is_multiple_of(2) {
             name_len + 1
         } else {
             name_len + 2
@@ -1260,7 +1378,7 @@ fn read_psd_preview(path: &Path) -> Result<EmbeddedImagePreview, String> {
             }
         }
 
-        let padded_data = if data_size % 2 == 0 {
+        let padded_data = if data_size.is_multiple_of(2) {
             data_size
         } else {
             data_size + 1
@@ -1606,5 +1724,51 @@ mod tests {
         assert_eq!(preview.width, Some(1920));
         assert_eq!(preview.height, Some(1080));
         assert!(preview.data_url.starts_with("data:image/jpeg;base64,"));
+    }
+
+    #[test]
+    fn rtf_preview_handles_malformed_multibyte_hex_escape_without_panic() {
+        let dir = TempDir::new().expect("temp dir");
+        let path = dir.path().join("bad.rtf");
+        // Previously panicked slicing across the replacement char boundary.
+        fs::write(&path, b"{\\rtf1\\'a\xC3\xA9hello}").expect("write bad rtf");
+        let res = read_document_preview(&path);
+        assert!(res.is_ok());
+    }
+
+    #[test]
+    fn xlsx_preview_caps_shared_string_expansion() {
+        let dir = TempDir::new().expect("temp dir");
+        let path = dir.path().join("wide.xlsx");
+        let big = "A".repeat(4000);
+        {
+            let file = fs::File::create(&path).expect("create xlsx");
+            let mut writer = ZipWriter::new(file);
+            writer
+                .start_file("xl/workbook.xml", SimpleFileOptions::default())
+                .expect("wb");
+            writer
+                .write_all(br#"<workbook><sheets><sheet name="Big" sheetId="1"/></sheets></workbook>"#)
+                .expect("write wb");
+            writer
+                .start_file("xl/sharedStrings.xml", SimpleFileOptions::default())
+                .expect("ss");
+            writer
+                .write_all(format!(r#"<sst><si><t>{big}</t></si></sst>"#).as_bytes())
+                .expect("write ss");
+            writer
+                .start_file("xl/worksheets/sheet1.xml", SimpleFileOptions::default())
+                .expect("s1");
+            writer
+                .write_all(
+                    br#"<worksheet><sheetData><row r="1"><c r="A1" t="s"><v>0</v></c></row></sheetData></worksheet>"#,
+                )
+                .expect("write s1");
+            writer.finish().expect("finish");
+        }
+        let preview = read_document_preview(&path).expect("xlsx preview");
+        let sheets = preview.sheets.expect("sheets");
+        assert!(sheets[0].rows[0][0].len() <= MAX_CELL_CHARS);
+        assert!(preview.truncated);
     }
 }

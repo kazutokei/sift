@@ -9,7 +9,6 @@ export interface RapidTriageProps {
   files: ScannedFile[];
   queue: string[];
   currentIndex: number;
-  keptPaths?: Set<string>;
   pinnedDestinations: PinnedDestination[];
   onKeep: (path: string) => void;
   onSkip: (path: string) => void;
@@ -28,7 +27,11 @@ export interface RapidTriageProps {
 
 function waitForMediaUnmount(): Promise<void> {
   return new Promise((resolve) => {
-    setTimeout(resolve, 0);
+    if (typeof requestAnimationFrame === 'function') {
+      requestAnimationFrame(() => setTimeout(resolve, 40));
+    } else {
+      setTimeout(resolve, 40);
+    }
   });
 }
 
@@ -52,6 +55,7 @@ export function RapidTriage({
   onBackToSweep,
 }: RapidTriageProps) {
   const [releasingMedia, setReleasingMedia] = useState(false);
+  const [actionBusy, setActionBusy] = useState(false);
   const [isRenaming, setIsRenaming] = useState(false);
   const [renameError, setRenameError] = useState<string | null>(null);
   const [mediaMetadata, setMediaMetadata] = useState<MediaMetadata | null>(null);
@@ -85,10 +89,11 @@ export function RapidTriage({
 
   const handleMoveToSlot = useCallback(
     async (slotIndex: number) => {
-      if (!currentFile || releasingMedia) return;
+      if (!currentFile || releasingMedia || actionBusy) return;
       const dest = pinnedDestinations[slotIndex];
       if (!dest) return;
 
+      setActionBusy(true);
       if (isMediaExtension(currentFile.extension)) {
         setReleasingMedia(true);
         await waitForMediaUnmount();
@@ -97,14 +102,16 @@ export function RapidTriage({
         await onMove(currentFile.path, dest.path);
       } finally {
         setReleasingMedia(false);
+        setActionBusy(false);
       }
     },
-    [currentFile, pinnedDestinations, releasingMedia, onMove],
+    [currentFile, pinnedDestinations, releasingMedia, actionBusy, onMove],
   );
 
   const handleTrash = useCallback(async () => {
-    if (!currentFile || releasingMedia) return;
+    if (!currentFile || releasingMedia || actionBusy) return;
 
+    setActionBusy(true);
     if (isMediaExtension(currentFile.extension)) {
       setReleasingMedia(true);
       await waitForMediaUnmount();
@@ -113,26 +120,28 @@ export function RapidTriage({
       await onTrash(currentFile.path);
     } finally {
       setReleasingMedia(false);
+      setActionBusy(false);
     }
-  }, [currentFile, releasingMedia, onTrash]);
+  }, [currentFile, releasingMedia, actionBusy, onTrash]);
 
   const handleKeep = useCallback(() => {
-    if (!currentFile || releasingMedia) return;
+    if (!currentFile || releasingMedia || actionBusy) return;
     onKeep(currentFile.path);
-  }, [currentFile, releasingMedia, onKeep]);
+  }, [currentFile, releasingMedia, actionBusy, onKeep]);
 
   const handleSkip = useCallback(() => {
-    if (!currentFile || releasingMedia) return;
+    if (!currentFile || releasingMedia || actionBusy) return;
     onSkip(currentFile.path);
-  }, [currentFile, releasingMedia, onSkip]);
+  }, [currentFile, releasingMedia, actionBusy, onSkip]);
 
   const handleCommitRename = useCallback(
     async (newName: string) => {
-      if (!currentFile || releasingMedia) return;
+      if (!currentFile || releasingMedia || actionBusy) return;
       if (!newName) {
         setRenameError('Filename cannot be empty.');
         return;
       }
+      setActionBusy(true);
       if (isMediaExtension(currentFile.extension)) {
         setReleasingMedia(true);
         await waitForMediaUnmount();
@@ -147,13 +156,14 @@ export function RapidTriage({
         }
       } finally {
         setReleasingMedia(false);
+        setActionBusy(false);
       }
     },
-    [currentFile, releasingMedia, onRename],
+    [currentFile, releasingMedia, actionBusy, onRename],
   );
 
   useTriageShortcuts({
-    enabled: currentFile !== null && !releasingMedia,
+    enabled: currentFile !== null && !releasingMedia && !actionBusy,
     onMoveToSlot: (slotIndex) => void handleMoveToSlot(slotIndex),
     onKeep: handleKeep,
     onSkip: handleSkip,
@@ -228,6 +238,7 @@ export function RapidTriage({
       {/* Main Split: ~68% PreviewCanvas / ~32% InspectorRail */}
       <div className="grid min-h-0 flex-1 grid-cols-1 gap-4 overflow-hidden lg:grid-cols-[minmax(0,68%)_minmax(0,32%)]">
         <PreviewCanvas
+          key={currentFile.path}
           file={currentFile}
           releasingMedia={releasingMedia}
           onMediaMetadata={setMediaMetadata}
@@ -256,7 +267,7 @@ export function RapidTriage({
           onTrash={() => void handleTrash()}
           onOpenFile={onOpenFile}
           onRevealFile={onRevealFile}
-          disabled={releasingMedia}
+          disabled={releasingMedia || actionBusy}
         />
       </div>
     </div>

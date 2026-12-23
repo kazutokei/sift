@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Archive,
   ExternalLink,
@@ -30,7 +30,10 @@ import type {
   ZipPreview,
 } from '../types/sift';
 import { FontPreview } from './FontPreview';
-import { PdfPreview } from './PdfPreview';
+
+const PdfPreview = lazy(() =>
+  import('./PdfPreview').then((m) => ({ default: m.PdfPreview })),
+);
 
 export interface MediaMetadata {
   width?: number;
@@ -188,6 +191,48 @@ export function getPreviewKind(ext: string, fileName?: string) {
   return 'metadata' as const;
 }
 
+function renderInlineMarkdown(text: string): React.ReactNode[] {
+  const nodes: React.ReactNode[] = [];
+  const pattern = /(`[^`]+`|\*\*[^*]+\*\*|\*[^*]+\*)/g;
+  let lastIndex = 0;
+  let match: RegExpExecArray | null;
+  let key = 0;
+
+  while ((match = pattern.exec(text)) !== null) {
+    if (match.index > lastIndex) {
+      nodes.push(text.slice(lastIndex, match.index));
+    }
+    const token = match[0];
+    if (token.startsWith('`') && token.endsWith('`')) {
+      nodes.push(
+        <code
+          key={key++}
+          className="font-mono-num rounded bg-[#232325] px-1 py-0.5 text-[11.5px] text-[#ededed]"
+        >
+          {token.slice(1, -1)}
+        </code>,
+      );
+    } else if (token.startsWith('**') && token.endsWith('**')) {
+      nodes.push(
+        <strong key={key++} className="font-semibold text-[#ededed]">
+          {token.slice(2, -2)}
+        </strong>,
+      );
+    } else if (token.startsWith('*') && token.endsWith('*')) {
+      nodes.push(
+        <em key={key++} className="italic">
+          {token.slice(1, -1)}
+        </em>,
+      );
+    }
+    lastIndex = pattern.lastIndex;
+  }
+  if (lastIndex < text.length) {
+    nodes.push(text.slice(lastIndex));
+  }
+  return nodes;
+}
+
 function MarkdownBody({ content }: { content: string }) {
   const lines = content.split(/\r?\n/);
   const blocks: React.ReactNode[] = [];
@@ -214,7 +259,7 @@ function MarkdownBody({ content }: { content: string }) {
       continue;
     }
 
-    const heading = /^(#{1,3})\s+(.*)$/.exec(line);
+    const heading = /^(#{1,6})\s+(.*)$/.exec(line);
     if (heading) {
       const level = heading[1].length;
       const cls =
@@ -222,10 +267,12 @@ function MarkdownBody({ content }: { content: string }) {
           ? 'text-lg font-semibold text-[#ededed] pt-2'
           : level === 2
             ? 'text-base font-medium text-[#ededed] pt-2'
-            : 'text-sm font-medium text-[#ededed] pt-1';
+            : level === 3
+              ? 'text-sm font-medium text-[#ededed] pt-1'
+              : 'text-xs font-medium text-[#a1a1a6] pt-1';
       blocks.push(
         <div key={`h-${i}`} className={cls}>
-          {heading[2]}
+          {renderInlineMarkdown(heading[2])}
         </div>,
       );
       i += 1;
@@ -238,6 +285,23 @@ function MarkdownBody({ content }: { content: string }) {
       continue;
     }
 
+    if (/^\s*>\s?/.test(line)) {
+      const quotes: string[] = [];
+      while (i < lines.length && /^\s*>\s?/.test(lines[i])) {
+        quotes.push(lines[i].replace(/^\s*>\s?/, ''));
+        i += 1;
+      }
+      blocks.push(
+        <blockquote
+          key={`bq-${i}`}
+          className="border-l-2 border-[#e5a93c]/50 pl-3 text-[13px] italic text-[#a1a1a6]"
+        >
+          {renderInlineMarkdown(quotes.join(' '))}
+        </blockquote>,
+      );
+      continue;
+    }
+
     if (/^\s*[-*+]\s+/.test(line)) {
       const items: string[] = [];
       while (i < lines.length && /^\s*[-*+]\s+/.test(lines[i])) {
@@ -247,9 +311,25 @@ function MarkdownBody({ content }: { content: string }) {
       blocks.push(
         <ul key={`ul-${i}`} className="list-disc space-y-1 pl-5 text-[13px] text-[#ededed]/90">
           {items.map((item, idx) => (
-            <li key={idx}>{item}</li>
+            <li key={idx}>{renderInlineMarkdown(item)}</li>
           ))}
         </ul>,
+      );
+      continue;
+    }
+
+    if (/^\s*\d+\.\s+/.test(line)) {
+      const items: string[] = [];
+      while (i < lines.length && /^\s*\d+\.\s+/.test(lines[i])) {
+        items.push(lines[i].replace(/^\s*\d+\.\s+/, ''));
+        i += 1;
+      }
+      blocks.push(
+        <ol key={`ol-${i}`} className="list-decimal space-y-1 pl-5 text-[13px] text-[#ededed]/90">
+          {items.map((item, idx) => (
+            <li key={idx}>{renderInlineMarkdown(item)}</li>
+          ))}
+        </ol>,
       );
       continue;
     }
@@ -259,22 +339,35 @@ function MarkdownBody({ content }: { content: string }) {
       continue;
     }
 
+    const paraLines: string[] = [];
+    while (
+      i < lines.length &&
+      lines[i].trim() !== '' &&
+      !lines[i].trim().startsWith('```') &&
+      !/^(#{1,6})\s+/.test(lines[i]) &&
+      !/^\s*[-*+]\s+/.test(lines[i]) &&
+      !/^\s*\d+\.\s+/.test(lines[i]) &&
+      !/^\s*>\s?/.test(lines[i])
+    ) {
+      paraLines.push(lines[i]);
+      i += 1;
+    }
     blocks.push(
       <p key={`p-${i}`} className="text-[13px] leading-relaxed text-[#ededed]/90">
-        {line}
+        {renderInlineMarkdown(paraLines.join(' '))}
       </p>,
     );
-    i += 1;
   }
 
   return <div className="mx-auto max-w-2xl space-y-2.5">{blocks}</div>;
 }
 
-function parseDelimitedRows(content: string, delimiter: ',' | '\t'): string[][] {
+function parseDelimitedRows(content: string, delimiter: ',' | '\t'): { rows: string[][]; truncated: boolean } {
   const rows: string[][] = [];
   let currentRow: string[] = [];
   let currentField = '';
   let inQuotes = false;
+  let truncated = false;
   const maxRows = 100;
 
   for (let i = 0; i < content.length; i += 1) {
@@ -293,7 +386,7 @@ function parseDelimitedRows(content: string, delimiter: ',' | '\t'): string[][] 
       continue;
     }
 
-    if (ch === '"') {
+    if (ch === '"' && currentField.length === 0 && delimiter === ',') {
       inQuotes = true;
     } else if (ch === delimiter) {
       currentRow.push(currentField.trim());
@@ -303,7 +396,10 @@ function parseDelimitedRows(content: string, delimiter: ',' | '\t'): string[][] 
       currentRow.push(currentField.trim());
       if (currentRow.some((c) => c.length > 0)) {
         rows.push(currentRow);
-        if (rows.length >= maxRows) break;
+        if (rows.length >= maxRows) {
+          truncated = i + 1 < content.length;
+          break;
+        }
       }
       currentRow = [];
       currentField = '';
@@ -317,29 +413,31 @@ function parseDelimitedRows(content: string, delimiter: ',' | '\t'): string[][] 
     if (currentRow.some((c) => c.length > 0)) rows.push(currentRow);
   }
 
-  return rows;
+  return { rows, truncated };
 }
 
 function SpreadsheetTable({ rows }: { rows: string[][] }) {
   if (rows.length === 0) {
     return (
-      <div className="flex h-full items-center justify-center text-xs text-[#85858b]">
+      <div className="flex h-full items-center justify-center text-xs text-[#94949b]">
         Sheet is empty
       </div>
     );
   }
   const [header, ...body] = rows;
+  const colCount = rows.reduce((max, row) => Math.max(max, row.length), 0);
+  const cols = Array.from({ length: colCount }, (_, idx) => idx);
   return (
     <div className="min-h-0 flex-1 overflow-auto">
       <table className="w-full border-collapse text-left text-xs">
         <thead className="sticky top-0 z-10 bg-[#19191b]">
           <tr className="border-b border-white/[0.08]">
-            {header.map((cell, idx) => (
+            {cols.map((idx) => (
               <th
                 key={idx}
                 className="max-w-[220px] truncate border-r border-white/[0.05] px-3 py-2 font-medium text-[#ededed] last:border-r-0"
               >
-                {cell || `Col ${idx + 1}`}
+                {header[idx] || `Col ${idx + 1}`}
               </th>
             ))}
           </tr>
@@ -347,7 +445,7 @@ function SpreadsheetTable({ rows }: { rows: string[][] }) {
         <tbody className="divide-y divide-white/[0.05]">
           {body.map((row, rIdx) => (
             <tr key={rIdx} className="hover:bg-[#19191b]/70">
-              {header.map((_, cIdx) => (
+              {cols.map((cIdx) => (
                 <td
                   key={cIdx}
                   className="max-w-[220px] truncate border-r border-white/[0.04] px-3 py-1.5 font-mono text-[11.5px] text-[#a1a1a6] last:border-r-0"
@@ -554,10 +652,39 @@ export function PreviewCanvas({
     };
   }, [file.path, kind]);
 
-  const delimitedRows = useMemo(() => {
-    if (!isDelimited || !textPreview?.content) return [];
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+
+  useEffect(() => {
+    const v = videoRef.current;
+    const a = audioRef.current;
+    return () => {
+      if (v) {
+        try {
+          v.pause();
+          v.removeAttribute('src');
+          v.load();
+        } catch {
+          // Ignore cleanup errors.
+        }
+      }
+      if (a) {
+        try {
+          a.pause();
+          a.removeAttribute('src');
+          a.load();
+        } catch {
+          // Ignore cleanup errors.
+        }
+      }
+    };
+  }, [file.path, releasingMedia]);
+
+  const delimited = useMemo(() => {
+    if (!isDelimited || !textPreview?.content) return { rows: [] as string[][], truncated: false };
     return parseDelimitedRows(textPreview.content, extLower === 'tsv' ? '\t' : ',');
   }, [isDelimited, textPreview?.content, extLower]);
+  const delimitedRows = delimited.rows;
 
   const assetUrl = toAssetUrl(file.path);
 
@@ -580,7 +707,7 @@ export function PreviewCanvas({
             />
           </div>
         ) : (
-          <div className="relative flex min-h-0 flex-1 items-center justify-center overflow-auto p-4">
+          <div className="relative flex min-h-0 flex-1 flex-col">
             <button
               type="button"
               aria-label={zoomed ? 'Zoom out' : 'Zoom in'}
@@ -595,23 +722,26 @@ export function PreviewCanvas({
               )}
               <span>{zoomed ? 'Fit' : 'Zoom'}</span>
             </button>
-            <img
-              src={assetUrl}
-              alt={file.name}
-              onClick={() => setZoomed((z) => !z)}
-              onError={() => setImgError(true)}
-              onLoad={(e) => {
-                const el = e.currentTarget;
-                if (el.naturalWidth > 0 && el.naturalHeight > 0) {
-                  onMediaMetadata?.({ width: el.naturalWidth, height: el.naturalHeight });
+            <div className="flex min-h-0 flex-1 overflow-auto p-4">
+              <img
+                key={file.path}
+                src={assetUrl}
+                alt={file.name}
+                onClick={() => setZoomed((z) => !z)}
+                onError={() => setImgError(true)}
+                onLoad={(e) => {
+                  const el = e.currentTarget;
+                  if (el.naturalWidth > 0 && el.naturalHeight > 0) {
+                    onMediaMetadata?.({ width: el.naturalWidth, height: el.naturalHeight });
+                  }
+                }}
+                className={
+                  zoomed
+                    ? 'm-auto max-w-none cursor-zoom-out rounded-lg'
+                    : 'm-auto max-h-full max-w-full cursor-zoom-in rounded-lg object-contain'
                 }
-              }}
-              className={
-                zoomed
-                  ? 'max-w-none cursor-zoom-out rounded-lg'
-                  : 'max-h-full max-w-full cursor-zoom-in rounded-lg object-contain'
-              }
-            />
+              />
+            </div>
           </div>
         )
       )}
@@ -632,32 +762,50 @@ export function PreviewCanvas({
             </div>
           )}
           {loading ? (
-            <div className="flex min-h-0 flex-1 items-center justify-center gap-2 text-xs text-[#85858b]">
+            <div className="flex min-h-0 flex-1 items-center justify-center gap-2 text-xs text-[#94949b]">
               <Loader2 className="h-4 w-4 animate-spin text-[#a1a1a6]" />
               <span>Extracting embedded preview</span>
             </div>
-          ) : error || !embeddedPreview ? (
+          ) : error || !embeddedPreview || imgError ? (
             <div className="flex min-h-0 flex-1 items-center justify-center p-6">
               <FallbackMetadataCard
                 file={file}
                 compact={compact}
                 onOpenFile={onOpenFile}
                 onRevealFile={onRevealFile}
-                message={error ?? 'No embedded preview available'}
+                message={error ?? 'Could not display embedded preview'}
               />
             </div>
           ) : (
-            <div className="relative flex min-h-0 flex-1 items-center justify-center overflow-auto p-4">
-              <img
-                src={embeddedPreview.dataUrl}
-                alt={file.name}
+            <div className="relative flex min-h-0 flex-1 flex-col">
+              <button
+                type="button"
+                aria-label={zoomed ? 'Zoom out' : 'Zoom in'}
+                aria-pressed={zoomed}
                 onClick={() => setZoomed((z) => !z)}
-                className={
-                  zoomed
-                    ? 'max-w-none cursor-zoom-out rounded-lg'
-                    : 'max-h-full max-w-full cursor-zoom-in rounded-lg object-contain'
-                }
-              />
+                className="absolute right-3 top-3 z-10 flex items-center gap-1.5 rounded-lg border border-white/[0.10] bg-[#19191b]/90 px-2.5 py-1.5 text-xs font-medium text-[#ededed] transition-colors duration-150 hover:bg-[#232325]"
+              >
+                {zoomed ? (
+                  <ZoomOut className="h-3.5 w-3.5 text-[#a1a1a6]" strokeWidth={1.5} />
+                ) : (
+                  <ZoomIn className="h-3.5 w-3.5 text-[#a1a1a6]" strokeWidth={1.5} />
+                )}
+                <span>{zoomed ? 'Fit' : 'Zoom'}</span>
+              </button>
+              <div className="flex min-h-0 flex-1 overflow-auto p-4">
+                <img
+                  key={file.path}
+                  src={embeddedPreview.dataUrl}
+                  alt={file.name}
+                  onError={() => setImgError(true)}
+                  onClick={() => setZoomed((z) => !z)}
+                  className={
+                    zoomed
+                      ? 'm-auto max-w-none cursor-zoom-out rounded-lg'
+                      : 'm-auto max-h-full max-w-full cursor-zoom-in rounded-lg object-contain'
+                  }
+                />
+              </div>
             </div>
           )}
         </div>
@@ -666,12 +814,13 @@ export function PreviewCanvas({
       {kind === 'video' && (
         <div className="flex min-h-0 flex-1 items-center justify-center bg-[#0a0a0b] p-4">
           {releasingMedia ? (
-            <div className="flex flex-col items-center gap-2 text-xs text-[#85858b]">
+            <div className="flex flex-col items-center gap-2 text-xs text-[#94949b]">
               <Loader2 className="h-5 w-5 animate-spin text-[#a1a1a6]" />
               <span>Releasing media handle</span>
             </div>
           ) : (
             <video
+              ref={videoRef}
               key={file.path}
               src={assetUrl}
               controls
@@ -699,12 +848,13 @@ export function PreviewCanvas({
             {file.name}
           </div>
           {releasingMedia ? (
-            <div className="flex items-center gap-2 text-xs text-[#85858b]">
+            <div className="flex items-center gap-2 text-xs text-[#94949b]">
               <Loader2 className="h-4 w-4 animate-spin text-[#a1a1a6]" />
               <span>Releasing audio handle</span>
             </div>
           ) : (
             <audio
+              ref={audioRef}
               key={file.path}
               src={assetUrl}
               controls
@@ -722,13 +872,22 @@ export function PreviewCanvas({
       )}
 
       {kind === 'pdf' && (
-        <PdfPreview
-          assetUrl={assetUrl}
-          fileName={file.name}
-          filePath={file.path}
-          compact={compact}
-          onOpenFile={onOpenFile}
-        />
+        <Suspense
+          fallback={
+            <div className="flex min-h-0 flex-1 items-center justify-center gap-2 text-xs text-[#94949b]">
+              <Loader2 className="h-4 w-4 animate-spin text-[#a1a1a6]" />
+              <span>Loading PDF viewer</span>
+            </div>
+          }
+        >
+          <PdfPreview
+            assetUrl={assetUrl}
+            fileName={file.name}
+            filePath={file.path}
+            compact={compact}
+            onOpenFile={onOpenFile}
+          />
+        </Suspense>
       )}
 
       {kind === 'font' && (
@@ -807,6 +966,11 @@ export function PreviewCanvas({
                 </div>
               )}
               <SpreadsheetTable rows={docPreview.sheets[activeSheetIdx]?.rows ?? []} />
+              {docPreview.sheets[activeSheetIdx]?.truncated && !docPreview.note && (
+                <div className="shrink-0 border-t border-white/[0.08] bg-[#19191b] px-4 py-1.5 text-[11px] text-[#e5a93c]">
+                  Sheet preview was truncated for speed
+                </div>
+              )}
             </div>
           ) : docPreview?.slides ? (
             <div className="min-h-0 flex-1 space-y-3 overflow-auto p-4">
@@ -860,7 +1024,7 @@ export function PreviewCanvas({
             <div className="flex shrink-0 items-center justify-between border-b border-white/[0.08] bg-[#141415] px-4 py-1.5 text-xs">
               <span className="flex items-center gap-1.5 text-[#a1a1a6]">
                 <Table2 className="h-3.5 w-3.5 text-[#85858b]" strokeWidth={1.5} />
-                {delimitedRows.length} rows previewed
+                {delimitedRows.length} rows previewed{delimited.truncated ? ' (truncated)' : ''}
               </span>
               <button
                 type="button"

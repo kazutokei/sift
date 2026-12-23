@@ -143,7 +143,11 @@ function getBucketCountAndBytes(
 
 function waitForMediaUnmount(): Promise<void> {
   return new Promise((resolve) => {
-    setTimeout(resolve, 0);
+    if (typeof requestAnimationFrame === 'function') {
+      requestAnimationFrame(() => setTimeout(resolve, 40));
+    } else {
+      setTimeout(resolve, 40);
+    }
   });
 }
 
@@ -174,6 +178,8 @@ export function QuickSweep({
   const [previewedPath, setPreviewedPath] = useState<string | null>(null);
   const [hoverPreview, setHoverPreview] = useState(true);
   const [releasingMedia, setReleasingMedia] = useState(false);
+  const [actionBusy, setActionBusy] = useState(false);
+  const [confirmTrashBulk, setConfirmTrashBulk] = useState(false);
   const [moveMenuOpen, setMoveMenuOpen] = useState(false);
 
   const scrollContainerRef = useRef<HTMLDivElement>(null);
@@ -211,6 +217,18 @@ export function QuickSweep({
     setPreviewedPath((prev) => (prev && valid.has(prev) ? prev : null));
   }, [scanResult]);
 
+  // Reset range anchor and confirm state when bucket or sort changes.
+  useEffect(() => {
+    setAnchorIndex(null);
+    setConfirmTrashBulk(false);
+  }, [activeBucket, sortKey]);
+
+  useEffect(() => {
+    if (!confirmTrashBulk) return;
+    const t = setTimeout(() => setConfirmTrashBulk(false), 4000);
+    return () => clearTimeout(t);
+  }, [confirmTrashBulk]);
+
   useEffect(() => {
     if (!moveMenuOpen) return;
     const handleOutside = (e: MouseEvent) => {
@@ -218,8 +236,15 @@ export function QuickSweep({
         setMoveMenuOpen(false);
       }
     };
+    const handleEsc = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setMoveMenuOpen(false);
+    };
     document.addEventListener('mousedown', handleOutside);
-    return () => document.removeEventListener('mousedown', handleOutside);
+    document.addEventListener('keydown', handleEsc);
+    return () => {
+      document.removeEventListener('mousedown', handleOutside);
+      document.removeEventListener('keydown', handleEsc);
+    };
   }, [moveMenuOpen]);
 
   const fileMap = useMemo(() => {
@@ -251,11 +276,24 @@ export function QuickSweep({
   }, [scanResult, activeBucket, sortKey]);
 
   const activePreviewFile = useMemo(() => {
-    if (previewedPath && fileMap.has(previewedPath)) {
-      return fileMap.get(previewedPath) ?? null;
+    if (activeBucket === 'duplicates') {
+      if (previewedPath) {
+        for (const group of scanResult?.duplicates ?? []) {
+          const match = group.files.find((f) => f.path === previewedPath);
+          if (match) return match;
+        }
+      }
+      return scanResult?.duplicates[0]?.files[0] ?? null;
     }
-    if (activeBucket === 'duplicates' && scanResult?.duplicates[0]?.files[0]) {
-      return scanResult.duplicates[0].files[0];
+    if (activeBucket === 'rules' || activeBucket === 'emptyFolders') {
+      if (previewedPath && fileMap.has(previewedPath)) {
+        return fileMap.get(previewedPath) ?? null;
+      }
+      return null;
+    }
+    if (previewedPath) {
+      const match = filteredFiles.find((f) => f.path === previewedPath);
+      if (match) return match;
     }
     return filteredFiles[0] ?? null;
   }, [previewedPath, fileMap, activeBucket, scanResult, filteredFiles]);
@@ -273,6 +311,7 @@ export function QuickSweep({
     if (activeBucket === 'duplicates' || filteredFiles.length === 0) return;
     const handleKey = (e: KeyboardEvent) => {
       if (e.defaultPrevented || isEditableTarget(e.target)) return;
+      if (document.querySelector('[role="dialog"]')) return;
       if (e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return;
       if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
       e.preventDefault();
@@ -298,11 +337,17 @@ export function QuickSweep({
     (path: string) => {
       if (!hoverPreview) return;
       clearHoverTimer();
+      const target = fileMap.get(path);
+      const kind = target ? getPreviewKind(target.extension, target.name) : 'metadata';
+      const delayMs =
+        kind === 'pdf' || kind === 'document' || kind === 'embeddedImage' || kind === 'video'
+          ? 180
+          : 80;
       hoverTimerRef.current = setTimeout(() => {
         setPreviewedPath(path);
-      }, 80);
+      }, delayMs);
     },
-    [hoverPreview, clearHoverTimer],
+    [hoverPreview, clearHoverTimer, fileMap],
   );
 
   const handleRowClick = (
@@ -360,38 +405,41 @@ export function QuickSweep({
     }
   };
 
+  const withMediaReleased = useCallback(
+    async <T,>(paths: string[], fn: () => Promise<T> | T): Promise<T | undefined> => {
+      if (releasingMedia || actionBusy) return undefined;
+      setActionBusy(true);
+      const touchesActiveMedia =
+        activePreviewFile !== null &&
+        isMediaExtension(activePreviewFile.extension) &&
+        paths.includes(activePreviewFile.path);
+      if (touchesActiveMedia) {
+        setReleasingMedia(true);
+        await waitForMediaUnmount();
+      }
+      try {
+        return await fn();
+      } finally {
+        setReleasingMedia(false);
+        setActionBusy(false);
+      }
+    },
+    [releasingMedia, actionBusy, activePreviewFile],
+  );
+
   const handleSingleFileTrash = async (file: ScannedFile) => {
-    if (releasingMedia) return;
-    if (isMediaExtension(file.extension)) {
-      setReleasingMedia(true);
-      await waitForMediaUnmount();
-    }
-    try {
-      await onTrashSelected([file.path]);
-    } finally {
-      setReleasingMedia(false);
-    }
+    await withMediaReleased([file.path], () => onTrashSelected([file.path]));
   };
 
   const handleSingleFileMove = async (file: ScannedFile, destDir: string) => {
-    if (releasingMedia) return;
-    if (isMediaExtension(file.extension)) {
-      setReleasingMedia(true);
-      await waitForMediaUnmount();
-    }
-    try {
-      await onMoveSelected([file.path], destDir);
-    } finally {
-      setReleasingMedia(false);
-    }
+    await withMediaReleased([file.path], () => onMoveSelected([file.path], destDir));
   };
 
   const handleMoveTo = (destDir: string) => {
     setMoveMenuOpen(false);
     const list = Array.from(selectedPaths);
     if (list.length > 0) {
-      void onMoveSelected(list, destDir);
-      setSelectedPaths(new Set());
+      void withMediaReleased(list, () => onMoveSelected(list, destDir));
     }
   };
 
@@ -401,8 +449,7 @@ export function QuickSweep({
     if (typeof picked === 'string' && picked.trim().length > 0) {
       const list = Array.from(selectedPaths);
       if (list.length > 0) {
-        void onMoveSelected(list, picked);
-        setSelectedPaths(new Set());
+        await withMediaReleased(list, () => onMoveSelected(list, picked));
       }
     }
   };
@@ -684,6 +731,7 @@ export function QuickSweep({
                 clearHoverTimer();
                 setPreviewedPath(p);
               }}
+              onHoverFile={handleHoverPreview}
               onToggleSelect={(path) => {
                 setSelectedPaths((prev) => {
                   const next = new Set(prev);
@@ -716,8 +764,12 @@ export function QuickSweep({
               onUpdateRule={(rule) => onUpdateRule?.(rule)}
               onDeleteRule={(id) => onDeleteRule?.(id)}
               onPickFolder={onPickMoveDestination}
-              onMoveFiles={onMoveSelected}
-              onTrashFiles={onTrashSelected}
+              onMoveFiles={(paths, destDir) =>
+                withMediaReleased(paths, () => onMoveSelected(paths, destDir))
+              }
+              onTrashFiles={(paths) =>
+                withMediaReleased(paths, () => onTrashSelected(paths))
+              }
               onPreviewFile={(p) => {
                 clearHoverTimer();
                 setPreviewedPath(p);
@@ -739,6 +791,8 @@ export function QuickSweep({
             className="min-h-0 flex-1 overflow-y-auto pb-24"
           >
             <div
+              role="listbox"
+              aria-label="Files"
               style={{
                 height: `${rowVirtualizer.getTotalSize()}px`,
                 width: '100%',
@@ -760,7 +814,7 @@ export function QuickSweep({
                   <div
                     key={file.path}
                     data-index={virtualRow.index}
-                    role="row"
+                    role="option"
                     aria-selected={checked}
                     onClick={(e) => handleRowClick(virtualRow.index, file.path, e)}
                     onDoubleClick={() => handleTriageFromFile(file)}
@@ -811,6 +865,10 @@ export function QuickSweep({
                         src={toAssetUrl(file.path)}
                         alt=""
                         loading="lazy"
+                        decoding="async"
+                        onError={(e) => {
+                          e.currentTarget.style.display = 'none';
+                        }}
                         className="h-9 w-9 shrink-0 rounded-md border border-white/[0.08] bg-[#19191b] object-cover"
                       />
                     ) : (
@@ -851,8 +909,10 @@ export function QuickSweep({
           </div>
         )}
 
-        {/* Floating Bulk Action Bar */}
-        {selectedPaths.size > 0 && (
+        {/* Floating Bulk Action Bar (file buckets only) */}
+        {selectedPaths.size > 0 &&
+          activeBucket !== 'emptyFolders' &&
+          activeBucket !== 'rules' && (
           <div
             role="toolbar"
             aria-label="Bulk actions"
@@ -867,8 +927,11 @@ export function QuickSweep({
             <div ref={moveMenuRef} className="relative">
               <button
                 type="button"
+                aria-expanded={moveMenuOpen}
+                aria-haspopup="menu"
+                disabled={actionBusy}
                 onClick={() => setMoveMenuOpen((v) => !v)}
-                className="flex h-8 items-center gap-1.5 rounded-lg border border-white/[0.08] bg-[#232325] px-2.5 text-xs font-medium text-[#ededed] transition-colors duration-150 hover:border-white/[0.16]"
+                className="flex h-8 items-center gap-1.5 rounded-lg border border-white/[0.08] bg-[#232325] px-2.5 text-xs font-medium text-[#ededed] transition-colors duration-150 hover:border-white/[0.16] disabled:opacity-40"
               >
                 <FolderInput className="h-3.5 w-3.5 text-[#a1a1a6]" strokeWidth={1.5} />
                 Move to
@@ -920,15 +983,20 @@ export function QuickSweep({
 
             <button
               type="button"
+              disabled={actionBusy}
               onClick={() => {
                 const list = Array.from(selectedPaths);
-                void onTrashSelected(list);
-                setSelectedPaths(new Set());
+                if (list.length > 1 && !confirmTrashBulk) {
+                  setConfirmTrashBulk(true);
+                  return;
+                }
+                setConfirmTrashBulk(false);
+                void withMediaReleased(list, () => onTrashSelected(list));
               }}
-              className="flex h-8 items-center gap-1.5 rounded-lg border border-[#e5484d]/30 bg-[#e5484d]/15 px-2.5 text-xs font-medium text-[#e5484d] transition-colors duration-150 hover:bg-[#e5484d]/25"
+              className="flex h-8 items-center gap-1.5 rounded-lg border border-[#e5484d]/30 bg-[#e5484d]/15 px-2.5 text-xs font-medium text-[#f26d72] transition-colors duration-150 hover:bg-[#e5484d]/25 disabled:opacity-40"
             >
               <Trash2 className="h-3.5 w-3.5" strokeWidth={1.5} />
-              Trash selected
+              {confirmTrashBulk ? `Confirm trash (${selectedPaths.size})` : 'Trash selected'}
             </button>
 
             <button
@@ -952,6 +1020,7 @@ export function QuickSweep({
           <>
             <div className="flex min-h-0 flex-1 flex-col">
               <PreviewCanvas
+                key={activePreviewFile.path}
                 file={activePreviewFile}
                 compact
                 releasingMedia={releasingMedia}
@@ -992,15 +1061,15 @@ export function QuickSweep({
 
               {pinnedDestinations.length > 0 && (
                 <div className="flex flex-wrap gap-1.5">
-                  {pinnedDestinations.slice(0, 6).map((dest, idx) => (
+                  {pinnedDestinations.slice(0, 6).map((dest) => (
                     <button
                       key={dest.id}
                       type="button"
-                      disabled={releasingMedia}
+                      disabled={releasingMedia || actionBusy}
                       onClick={() => void handleSingleFileMove(activePreviewFile, dest.path)}
                       className="flex h-7 max-w-full items-center gap-1.5 rounded-md border border-white/[0.08] bg-[#19191b] px-2 text-xs text-[#ededed] transition-colors duration-150 hover:border-white/[0.14] hover:bg-[#232325] disabled:opacity-40"
                     >
-                      <kbd className="keycap shrink-0">{idx + 1}</kbd>
+                      <FolderInput className="h-3 w-3 shrink-0 text-[#94949b]" strokeWidth={1.5} />
                       <span className="truncate">{dest.label}</span>
                     </button>
                   ))}
@@ -1010,9 +1079,9 @@ export function QuickSweep({
               <div className="grid grid-cols-2 gap-2 pt-0.5">
                 <button
                   type="button"
-                  disabled={releasingMedia}
+                  disabled={releasingMedia || actionBusy}
                   onClick={() => void handleSingleFileTrash(activePreviewFile)}
-                  className="flex h-8 items-center justify-center gap-1.5 rounded-lg border border-[#e5484d]/25 bg-[#e5484d]/10 text-xs font-medium text-[#e5484d] transition-colors duration-150 hover:bg-[#e5484d]/20 disabled:opacity-40"
+                  className="flex h-8 items-center justify-center gap-1.5 rounded-lg border border-[#e5484d]/25 bg-[#e5484d]/10 text-xs font-medium text-[#f26d72] transition-colors duration-150 hover:bg-[#e5484d]/20 disabled:opacity-40"
                 >
                   <Trash2 className="h-3.5 w-3.5" strokeWidth={1.5} />
                   Trash

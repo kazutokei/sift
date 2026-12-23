@@ -19,8 +19,10 @@ function App() {
       if (isEditableTarget(event.target)) return;
       if ((event.ctrlKey || event.metaKey) && !event.shiftKey && !event.altKey) {
         if (event.key.toLowerCase() === 'z') {
-          event.preventDefault();
-          void store.undoLast();
+          if (store.undoStatus.count > 0 && !document.querySelector('[role="dialog"]')) {
+            event.preventDefault();
+            void store.undoLast();
+          }
         }
       }
       if (event.altKey && !event.ctrlKey && !event.metaKey && event.key === 'ArrowLeft') {
@@ -30,7 +32,7 @@ function App() {
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [store.undoLast, store.goBack, store.showOnboarding]);
+  }, [store.undoLast, store.goBack, store.showOnboarding, store.undoStatus.count]);
 
   const handlePickFolder = async () => {
     const picked = await store.pickFolder('Choose a folder to clean');
@@ -48,19 +50,25 @@ function App() {
 
   const handleOpenFile = (path: string) => {
     void tauri.openFile(path).catch((err: unknown) => {
-      console.error('Failed to open file:', err);
+      store.pushToast(err instanceof Error ? err.message : 'Could not open file.', 'error');
     });
   };
 
   const handleRevealFile = (path: string) => {
     void tauri.revealInExplorer(path).catch((err: unknown) => {
-      console.error('Failed to reveal file:', err);
+      store.pushToast(
+        err instanceof Error ? err.message : 'Could not reveal file in Explorer.',
+        'error',
+      );
     });
   };
 
   const handleOpenRecycleBin = () => {
     void tauri.openRecycleBin().catch((err: unknown) => {
-      console.error('Failed to open Recycle Bin:', err);
+      store.pushToast(
+        err instanceof Error ? err.message : 'Could not open Recycle Bin.',
+        'error',
+      );
     });
   };
 
@@ -227,6 +235,31 @@ function App() {
               Cancel
             </button>
           </div>
+        ) : store.activeFolder && !store.scanResult && !store.isScanning ? (
+          <div className="flex flex-1 flex-col items-center justify-center p-8 text-center">
+            <div className="flex w-full max-w-sm flex-col items-center rounded-2xl border border-white/[0.08] bg-[#19191b] p-6">
+              <h2 className="text-base font-medium text-[#ededed]">Scan didn&apos;t finish</h2>
+              <p className="mt-1.5 text-xs text-[#94949b]">
+                {getFolderName(store.activeFolder)} wasn&apos;t scanned. Retry or pick another folder.
+              </p>
+              <div className="mt-5 flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => void store.rescan()}
+                  className="btn-primary rounded-lg px-4 py-2 text-xs font-medium"
+                >
+                  Retry scan
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handlePickFolder()}
+                  className="rounded-lg border border-white/[0.08] bg-[#232325] px-4 py-2 text-xs font-medium text-[#ededed] hover:border-white/[0.16]"
+                >
+                  Choose folder
+                </button>
+              </div>
+            </div>
+          </div>
         ) : store.viewMode === 'rapidTriage' ? (
           <RapidTriage
             files={store.scanResult?.files ?? []}
@@ -298,6 +331,7 @@ function App() {
             return (
               <div
                 key={toast.id}
+                role={toast.variant === 'error' ? 'alert' : undefined}
                 className={`pointer-events-auto flex items-center gap-3 rounded-xl border px-3.5 py-2 text-xs shadow-2xl shadow-black/70 ${toneClass}`}
               >
                 <span className="min-w-0 flex-1">{toast.message}</span>

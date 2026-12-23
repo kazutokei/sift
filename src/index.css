@@ -9,10 +9,11 @@
   --hairline-strong: rgba(237, 237, 237, 0.14);
   --text-primary: #ededed;
   --text-secondary: #a1a1a6;
-  --text-muted: #85858b;
+  --text-muted: #94949b;
   --accent: #e5a93c;
   --positive: #4cc38a;
   --negative: #e5484d;
+  --negative-text: #f26d72;
   --ease-sift: cubic-bezier(0.22, 1, 0.36, 1);
   color-scheme: dark;
 }
@@ -34,6 +35,11 @@
   select,
   input {
     font-family: inherit;
+  }
+
+  :is(button, a, input, select, textarea, [tabindex]):focus-visible {
+    outline: 2px solid rgba(229, 169, 60, 0.7);
+    outline-offset: 2px;
   }
 
   /* Custom dark scrollbars (replaces stark white native Windows bars) */

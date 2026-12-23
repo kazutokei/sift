@@ -15,6 +15,17 @@ export function EmptyFoldersView({
   onRevealFolder,
 }: EmptyFoldersViewProps) {
   const [selected, setSelected] = useState<Set<string>>(new Set());
+  const [confirmTrash, setConfirmTrash] = useState(false);
+
+  useEffect(() => {
+    setConfirmTrash(false);
+  }, [selected, folders]);
+
+  useEffect(() => {
+    if (!confirmTrash) return;
+    const t = setTimeout(() => setConfirmTrash(false), 4000);
+    return () => clearTimeout(t);
+  }, [confirmTrash]);
 
   useEffect(() => {
     const valid = new Set(folders.map((f) => f.path));
@@ -61,11 +72,15 @@ export function EmptyFoldersView({
     });
   };
 
-  const handleTrashSelected = () => {
+  const handleTrashSelected = async () => {
     const list = Array.from(selected);
     if (list.length === 0) return;
-    void onTrashFolders(list);
-    setSelected(new Set());
+    if (list.length > 1 && !confirmTrash) {
+      setConfirmTrash(true);
+      return;
+    }
+    setConfirmTrash(false);
+    await onTrashFolders(list);
   };
 
   return (
@@ -87,11 +102,13 @@ export function EmptyFoldersView({
         <button
           type="button"
           disabled={selected.size === 0}
-          onClick={handleTrashSelected}
-          className="flex h-7 items-center gap-1.5 rounded-md border border-[#e5484d]/30 bg-[#e5484d]/15 px-2.5 text-xs font-medium text-[#e5484d] transition-colors duration-150 hover:bg-[#e5484d]/25 disabled:cursor-not-allowed disabled:opacity-35"
+          onClick={() => void handleTrashSelected()}
+          className="flex h-7 items-center gap-1.5 rounded-md border border-[#e5484d]/30 bg-[#e5484d]/15 px-2.5 text-xs font-medium text-[#f26d72] transition-colors duration-150 hover:bg-[#e5484d]/25 disabled:cursor-not-allowed disabled:opacity-35"
         >
           <Trash2 className="h-3.5 w-3.5" strokeWidth={1.5} />
-          Trash selected{selected.size > 0 ? ` (${selected.size})` : ''}
+          {confirmTrash
+            ? `Confirm trash (${selected.size})`
+            : `Trash selected${selected.size > 0 ? ` (${selected.size})` : ''}`}
         </button>
       </div>
 

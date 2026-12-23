@@ -68,18 +68,42 @@ fn hash_up_to(
     Ok(true)
 }
 
+fn is_cloud_placeholder(meta: &fs_meta::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_OFFLINE: u32 = 0x0000_1000;
+        const FILE_ATTRIBUTE_RECALL_ON_OPEN: u32 = 0x0004_0000;
+        const FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS: u32 = 0x0040_0000;
+        let attrs = meta.file_attributes();
+        (attrs
+            & (FILE_ATTRIBUTE_OFFLINE
+                | FILE_ATTRIBUTE_RECALL_ON_OPEN
+                | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS))
+            != 0
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = meta;
+        false
+    }
+}
+
+use std::fs as fs_meta;
+
 fn compute_partial_hash(path: &str, cancel: &AtomicBool) -> HashOutcome {
     if cancel.load(Ordering::Relaxed) {
         return HashOutcome::Cancelled;
     }
 
+    let meta = match fs_meta::symlink_metadata(path) {
+        Ok(m) if m.is_file() && !is_cloud_placeholder(&m) => m,
+        _ => return HashOutcome::Skipped,
+    };
+    let len = meta.len();
+
     let mut file = match File::open(path) {
         Ok(f) => f,
-        Err(_) => return HashOutcome::Skipped,
-    };
-
-    let len = match file.metadata() {
-        Ok(meta) => meta.len(),
         Err(_) => return HashOutcome::Skipped,
     };
 
@@ -129,6 +153,11 @@ fn compute_partial_hash(path: &str, cancel: &AtomicBool) -> HashOutcome {
 fn compute_full_hash(path: &str, cancel: &AtomicBool) -> HashOutcome {
     if cancel.load(Ordering::Relaxed) {
         return HashOutcome::Cancelled;
+    }
+
+    match fs_meta::symlink_metadata(path) {
+        Ok(m) if m.is_file() && !is_cloud_placeholder(&m) => {}
+        _ => return HashOutcome::Skipped,
     }
 
     let mut file = match File::open(path) {
@@ -183,57 +212,79 @@ pub fn find_duplicates(
     let partial_done = AtomicU64::new(0);
     on_progress("partial_hash", 0, partial_total);
 
-    let partial_results = size_candidates
-        .par_iter()
-        .map(|&file| {
-            let outcome = compute_partial_hash(&file.path, cancel);
-            let done = partial_done.fetch_add(1, Ordering::Relaxed) + 1;
-            on_progress("partial_hash", done, partial_total);
-            match outcome {
-                HashOutcome::Hash(hash) => Ok(Some(((file.size_bytes, hash), file))),
-                HashOutcome::Skipped => Ok(None),
-                HashOutcome::Cancelled => Err("cancelled".to_string()),
-            }
-        })
-        .collect::<Result<Vec<_>, String>>()?;
+    let io_pool = rayon::ThreadPoolBuilder::new().num_threads(4).build().ok();
+    let run_partial = || {
+        size_candidates
+            .par_iter()
+            .map(|&file| {
+                let outcome = compute_partial_hash(&file.path, cancel);
+                let done = partial_done.fetch_add(1, Ordering::Relaxed) + 1;
+                on_progress("partial_hash", done, partial_total);
+                match outcome {
+                    HashOutcome::Hash(hash) => Ok(Some(((file.size_bytes, hash), file))),
+                    HashOutcome::Skipped => Ok(None),
+                    HashOutcome::Cancelled => Err("cancelled".to_string()),
+                }
+            })
+            .collect::<Result<Vec<_>, String>>()
+    };
+    let partial_results = match &io_pool {
+        Some(pool) => pool.install(run_partial)?,
+        None => run_partial()?,
+    };
 
     let mut by_partial: HashMap<(u64, String), Vec<&ScannedFile>> = HashMap::new();
     for entry in partial_results.into_iter().flatten() {
         by_partial.entry(entry.0).or_default().push(entry.1);
     }
 
-    let full_candidates: Vec<&ScannedFile> = by_partial
-        .into_values()
-        .filter(|group| group.len() >= 2)
-        .flatten()
-        .collect();
-
-    if full_candidates.is_empty() {
-        return Ok(Vec::new());
+    // Files <= 128 KB were already hashed in full during Stage 2; promote them directly.
+    let mut by_full: HashMap<(u64, String), Vec<&ScannedFile>> = HashMap::new();
+    let mut full_candidates: Vec<&ScannedFile> = Vec::new();
+    for (key, group) in by_partial {
+        if group.len() < 2 {
+            continue;
+        }
+        if key.0 <= FULL_PARTIAL_THRESHOLD_BYTES {
+            by_full.insert(key, group);
+        } else {
+            full_candidates.extend(group);
+        }
     }
 
-    // Stage 3: Parallel full streaming SHA-256 (64 KB buffer) for partial-hash matches only.
-    let full_total = full_candidates.len() as u64;
-    let full_done = AtomicU64::new(0);
-    on_progress("full_hash", 0, full_total);
+    if !full_candidates.is_empty() {
+        // Stage 3: Parallel full streaming SHA-256 (64 KB buffer) for partial-hash matches > 128 KB.
+        let full_total = full_candidates.len() as u64;
+        let full_done = AtomicU64::new(0);
+        on_progress("full_hash", 0, full_total);
 
-    let full_results = full_candidates
-        .par_iter()
-        .map(|&file| {
-            let outcome = compute_full_hash(&file.path, cancel);
-            let done = full_done.fetch_add(1, Ordering::Relaxed) + 1;
-            on_progress("full_hash", done, full_total);
-            match outcome {
-                HashOutcome::Hash(hash) => Ok(Some(((file.size_bytes, hash), file))),
-                HashOutcome::Skipped => Ok(None),
-                HashOutcome::Cancelled => Err("cancelled".to_string()),
-            }
-        })
-        .collect::<Result<Vec<_>, String>>()?;
+        let run_full = || {
+            full_candidates
+                .par_iter()
+                .map(|&file| {
+                    let outcome = compute_full_hash(&file.path, cancel);
+                    let done = full_done.fetch_add(1, Ordering::Relaxed) + 1;
+                    on_progress("full_hash", done, full_total);
+                    match outcome {
+                        HashOutcome::Hash(hash) => Ok(Some(((file.size_bytes, hash), file))),
+                        HashOutcome::Skipped => Ok(None),
+                        HashOutcome::Cancelled => Err("cancelled".to_string()),
+                    }
+                })
+                .collect::<Result<Vec<_>, String>>()
+        };
+        let full_results = match &io_pool {
+            Some(pool) => pool.install(run_full)?,
+            None => run_full()?,
+        };
 
-    let mut by_full: HashMap<(u64, String), Vec<&ScannedFile>> = HashMap::new();
-    for entry in full_results.into_iter().flatten() {
-        by_full.entry(entry.0).or_default().push(entry.1);
+        for entry in full_results.into_iter().flatten() {
+            by_full.entry(entry.0).or_default().push(entry.1);
+        }
+    }
+
+    if by_full.is_empty() {
+        return Ok(Vec::new());
     }
 
     let mut groups: Vec<DuplicateGroup> = by_full

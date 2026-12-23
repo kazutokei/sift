@@ -1,6 +1,5 @@
 import { convertFileSrc, invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
-import { open } from '@tauri-apps/plugin-dialog';
 import type {
   AccessCheckResult,
   AppConfig,
@@ -108,9 +107,7 @@ export function testFolderAccess(folderPath: string): Promise<AccessCheckResult>
 }
 
 export async function pickFolderDialog(title = 'Choose a folder'): Promise<string | null> {
-  const selected = await open({ directory: true, multiple: false, title });
-  if (typeof selected === 'string') return selected;
-  return null;
+  return invoke<string | null>('pick_folder', { title });
 }
 
 export function toAssetUrl(path: string): string {

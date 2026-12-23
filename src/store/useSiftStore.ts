@@ -167,8 +167,12 @@ export function useSiftStore() {
   const [viewMode, setViewModeState] = useState<ViewMode>('quickSweep');
   const [activeBucket, setActiveBucketState] = useState<BucketFilter>('all');
   const [navHistory, setNavHistory] = useState<NavSnapshot[]>([]);
-  const [triageQueue, setTriageQueue] = useState<string[]>([]);
-  const [triageIndex, setTriageIndex] = useState(0);
+  const [triageState, setTriageState] = useState<{ queue: string[]; index: number }>({
+    queue: [],
+    index: 0,
+  });
+  const triageQueue = triageState.queue;
+  const triageIndex = triageState.index;
   const [keepByFolder, setKeepByFolder] = useState<Record<string, Set<string>>>({});
   const [reclaimedBytes, setReclaimedBytes] = useState(0);
   const [undoStatus, setUndoStatus] = useState<UndoStatus>({ count: 0, latestLabel: null });
@@ -203,6 +207,8 @@ export function useSiftStore() {
   scanResultRef.current = scanResult;
 
   const scanRequestIdRef = useRef(0);
+  const isScanningRef = useRef(false);
+  isScanningRef.current = isScanning;
   const toastCounterRef = useRef(0);
   const toastTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
 
@@ -319,7 +325,7 @@ export function useSiftStore() {
 
     tauri
       .onScanProgress((progress) => {
-        if (!active) return;
+        if (!active || !isScanningRef.current) return;
         setScanProgress(progress);
       })
       .then((fn) => {
@@ -408,8 +414,7 @@ export function useSiftStore() {
         setScanResult(null);
         setActiveBucketState('all');
         setViewModeState('quickSweep');
-        setTriageQueue([]);
-        setTriageIndex(0);
+        setTriageState({ queue: [], index: 0 });
       }
 
       const prevCfg = configRef.current;
@@ -448,20 +453,28 @@ export function useSiftStore() {
     if (folderChanged) {
       if (prev.folder === null) {
         scanRequestIdRef.current += 1;
+        void tauri.cancelScan().catch(() => {});
         setActiveFolder(null);
         setScanResult(null);
         setIsScanning(false);
         setScanProgress(null);
-        setTriageQueue([]);
-        setTriageIndex(0);
+        setTriageState({ queue: [], index: 0 });
         setActiveBucketState(prev.activeBucket);
         setViewModeState(prev.viewMode);
       } else {
+        const expectedReqId = scanRequestIdRef.current + 1;
         setActiveBucketState(prev.activeBucket);
         setViewModeState(prev.viewMode);
         await openFolder(prev.folder, { recordHistory: false });
+        if (scanRequestIdRef.current !== expectedReqId) return;
         setActiveBucketState(prev.activeBucket);
         setViewModeState(prev.viewMode);
+        if (prev.viewMode === 'rapidTriage' && scanResultRef.current) {
+          const restored = scanResultRef.current.files.map((f) => f.path);
+          if (restored.length > 0) {
+            setTriageState({ queue: restored, index: 0 });
+          }
+        }
       }
       return;
     }
@@ -512,17 +525,17 @@ export function useSiftStore() {
   const keepFiles = useCallback(
     (paths: string[]) => {
       if (!activeFolderKey || paths.length === 0) return;
+      const removed = new Set(paths);
       setKeepByFolder((prev) => {
         const nextSet = new Set(prev[activeFolderKey] ?? []);
         for (const p of paths) nextSet.add(p);
         return { ...prev, [activeFolderKey]: nextSet };
       });
-      setTriageQueue((prev) => {
-        if (prev.length === 0) return prev;
-        const removed = new Set(paths);
-        const next = prev.filter((p) => !removed.has(p));
-        setTriageIndex((idx) => (next.length === 0 ? 0 : Math.min(idx, next.length - 1)));
-        return next;
+      setTriageState((prev) => {
+        if (prev.queue.length === 0) return prev;
+        const nextQueue = prev.queue.filter((p) => !removed.has(p));
+        const nextIndex = nextQueue.length === 0 ? 0 : Math.min(prev.index, nextQueue.length - 1);
+        return { queue: nextQueue, index: nextIndex };
       });
     },
     [activeFolderKey],
@@ -530,46 +543,61 @@ export function useSiftStore() {
 
   const removeFromQueue = useCallback((removed: Set<string>) => {
     if (removed.size === 0) return;
-    setTriageQueue((prev) => {
-      if (prev.length === 0) return prev;
-      const next = prev.filter((p) => !removed.has(p));
-      setTriageIndex((idx) => (next.length === 0 ? 0 : Math.min(idx, next.length - 1)));
-      return next;
+    setTriageState((prev) => {
+      if (prev.queue.length === 0) return prev;
+      const nextQueue = prev.queue.filter((p) => !removed.has(p));
+      const nextIndex = nextQueue.length === 0 ? 0 : Math.min(prev.index, nextQueue.length - 1);
+      return { queue: nextQueue, index: nextIndex };
     });
   }, []);
 
-  const skipCurrent = useCallback(
-    (path?: string) => {
-      setTriageQueue((prev) => {
-        if (prev.length <= 1) return prev;
-        const target = path ?? prev[Math.min(triageIndex, prev.length - 1)];
-        if (!target) return prev;
-        const idx = prev.indexOf(target);
-        if (idx === -1) return prev;
-        const rest = prev.filter((_, i) => i !== idx);
-        const next = [...rest, target];
-        setTriageIndex((cur) => (cur >= next.length - 1 ? 0 : Math.min(cur, next.length - 1)));
-        return next;
+  const pruneKeptPaths = useCallback(
+    (removed: Set<string>) => {
+      if (!activeFolderKey || removed.size === 0) return;
+      setKeepByFolder((prev) => {
+        const existing = prev[activeFolderKey];
+        if (!existing) return prev;
+        let changed = false;
+        const nextSet = new Set(existing);
+        for (const p of removed) {
+          if (nextSet.delete(p)) changed = true;
+        }
+        return changed ? { ...prev, [activeFolderKey]: nextSet } : prev;
       });
     },
-    [triageIndex],
+    [activeFolderKey],
   );
 
-  const prevTriageItem = useCallback(() => {
-    setTriageIndex((idx) => {
-      const len = triageQueue.length;
-      if (len <= 1) return 0;
-      return (idx - 1 + len) % len;
+  const skipCurrent = useCallback((path?: string) => {
+    setTriageState((prev) => {
+      if (prev.queue.length <= 1) return prev;
+      const target = path ?? prev.queue[Math.min(prev.index, prev.queue.length - 1)];
+      if (!target) return prev;
+      const idx = prev.queue.indexOf(target);
+      if (idx === -1) return prev;
+      const rest = prev.queue.filter((_, i) => i !== idx);
+      const nextQueue = [...rest, target];
+      const nextIndex =
+        prev.index >= nextQueue.length - 1 ? 0 : Math.min(prev.index, nextQueue.length - 1);
+      return { queue: nextQueue, index: nextIndex };
     });
-  }, [triageQueue.length]);
+  }, []);
+
+  const prevTriageItem = useCallback(() => {
+    setTriageState((prev) => {
+      const len = prev.queue.length;
+      if (len <= 1) return prev.index === 0 ? prev : { ...prev, index: 0 };
+      return { ...prev, index: (prev.index - 1 + len) % len };
+    });
+  }, []);
 
   const nextTriageItem = useCallback(() => {
-    setTriageIndex((idx) => {
-      const len = triageQueue.length;
-      if (len <= 1) return 0;
-      return (idx + 1) % len;
+    setTriageState((prev) => {
+      const len = prev.queue.length;
+      if (len <= 1) return prev.index === 0 ? prev : { ...prev, index: 0 };
+      return { ...prev, index: (prev.index + 1) % len };
     });
-  }, [triageQueue.length]);
+  }, []);
 
   const startTriageWith = useCallback(
     (paths: string[]) => {
@@ -577,8 +605,7 @@ export function useSiftStore() {
       if (viewModeRef.current !== 'rapidTriage') {
         pushNavHistory();
       }
-      setTriageQueue(paths);
-      setTriageIndex(0);
+      setTriageState({ queue: paths, index: 0 });
       setViewModeState('rapidTriage');
     },
     [pushNavHistory],
@@ -605,6 +632,7 @@ export function useSiftStore() {
         if (removed.size > 0) {
           setScanResult((prev) => removePathsFromScanResult(prev, removed));
           removeFromQueue(removed);
+          pruneKeptPaths(removed);
         }
 
         if (result.succeeded.length > 0) {
@@ -634,7 +662,7 @@ export function useSiftStore() {
         return null;
       }
     },
-    [pushToast, removeFromQueue],
+    [pushToast, removeFromQueue, pruneKeptPaths],
   );
 
   const renameFile = useCallback(
@@ -644,9 +672,10 @@ export function useSiftStore() {
         const [item, status] = await tauri.renameFile(src, newName, rootFolder);
         setUndoStatus(status);
         setScanResult((prev) => renamePathInScanResult(prev, item.originalPath, item.currentPath));
-        setTriageQueue((prev) =>
-          prev.map((p) => (p === item.originalPath ? item.currentPath : p)),
-        );
+        setTriageState((prev) => ({
+          ...prev,
+          queue: prev.queue.map((p) => (p === item.originalPath ? item.currentPath : p)),
+        }));
         if (activeFolderKey) {
           setKeepByFolder((prev) => {
             const existing = prev[activeFolderKey];
@@ -689,6 +718,7 @@ export function useSiftStore() {
         if (removed.size > 0) {
           setScanResult((prev) => removePathsFromScanResult(prev, removed));
           removeFromQueue(removed);
+          pruneKeptPaths(removed);
         }
 
         if (result.trashed.length > 0) {
@@ -711,7 +741,7 @@ export function useSiftStore() {
         return null;
       }
     },
-    [pushToast, removeFromQueue],
+    [pushToast, removeFromQueue, pruneKeptPaths],
   );
 
   const undoLast = useCallback(async () => {
@@ -737,6 +767,32 @@ export function useSiftStore() {
             : `Restored ${n} ${n === 1 ? 'file' : 'files'}.`,
           'success',
         );
+      }
+
+      if (outcome.kind === 'rename' && outcome.restored.length > 0) {
+        const remap = new Map(outcome.restored.map((item) => [item.originalPath, item.currentPath]));
+        setTriageState((prev) => ({
+          ...prev,
+          queue: prev.queue.map((p) => remap.get(p) ?? p),
+        }));
+        if (activeFolderKey) {
+          setKeepByFolder((prev) => {
+            const existing = prev[activeFolderKey];
+            if (!existing) return prev;
+            let changed = false;
+            const nextSet = new Set<string>();
+            for (const p of existing) {
+              const mapped = remap.get(p);
+              if (mapped) {
+                nextSet.add(mapped);
+                changed = true;
+              } else {
+                nextSet.add(p);
+              }
+            }
+            return changed ? { ...prev, [activeFolderKey]: nextSet } : prev;
+          });
+        }
       }
 
       const active = activeFolderRef.current;
@@ -922,6 +978,18 @@ export function useSiftStore() {
     }
   }, []);
 
+  const clearRecentFolders = useCallback(
+    () => persistConfig({ ...configRef.current, recentFolders: [] }),
+    [persistConfig],
+  );
+
+  const setTriageIndex = useCallback((next: number | ((idx: number) => number)) => {
+    setTriageState((prev) => ({
+      ...prev,
+      index: typeof next === 'function' ? next(prev.index) : next,
+    }));
+  }, []);
+
   return {
     activeFolder,
     scanResult,
@@ -964,7 +1032,7 @@ export function useSiftStore() {
     trashEmptyFolders,
     undoLast,
     startTriageWith,
-    clearRecentFolders: () => persistConfig({ ...configRef.current, recentFolders: [] }),
+    clearRecentFolders,
     updateSettings,
     addRule,
     updateRule,
@@ -973,6 +1041,7 @@ export function useSiftStore() {
     removePinnedDestination,
     reorderPinnedDestinations,
     pickFolder,
+    pushToast,
     dismissToast,
   };
 }

@@ -101,7 +101,15 @@ impl Default for AppConfig {
 
 pub fn load_config(path: &Path) -> AppConfig {
     match fs::read_to_string(path) {
-        Ok(contents) => serde_json::from_str(&contents).unwrap_or_default(),
+        Ok(contents) => match serde_json::from_str(&contents) {
+            Ok(cfg) => cfg,
+            Err(_) => {
+                // Preserve corrupt config before falling back to defaults.
+                let backup = path.with_extension("json.corrupt");
+                let _ = fs::copy(path, backup);
+                AppConfig::default()
+            }
+        },
         Err(_) => AppConfig::default(),
     }
 }
@@ -123,7 +131,20 @@ pub fn save_config(path: &Path, config: &AppConfig) -> Result<(), String> {
 
     let json = serde_json::to_string_pretty(config)
         .map_err(|e| format!("Failed to serialize config: {e}"))?;
-    fs::write(path, json).map_err(|e| format!("Failed to write config file: {e}"))?;
+    let tmp_path = path.with_extension("json.tmp");
+    {
+        use std::io::Write;
+        let mut f = fs::File::create(&tmp_path)
+            .map_err(|e| format!("Failed to write config temp file: {e}"))?;
+        f.write_all(json.as_bytes())
+            .map_err(|e| format!("Failed to write config file: {e}"))?;
+        f.sync_all()
+            .map_err(|e| format!("Failed to sync config file: {e}"))?;
+    }
+    if fs::rename(&tmp_path, path).is_err() {
+        fs::write(path, json).map_err(|e| format!("Failed to write config file: {e}"))?;
+        let _ = fs::remove_file(&tmp_path);
+    }
     Ok(())
 }
 

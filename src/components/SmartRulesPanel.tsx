@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   ChevronDown,
   ChevronRight,
@@ -61,7 +61,9 @@ function ruleToDraft(rule: SortRule): DraftState {
     extensions: rule.matchExtensions.join(', '),
     nameContains: rule.matchNameContains ?? '',
     category: rule.matchCategory ?? '',
-    minSizeMb: rule.minSizeBytes ? String(Math.round(rule.minSizeBytes / BYTES_PER_MB)) : '',
+    minSizeMb: rule.minSizeBytes
+      ? String(Number((rule.minSizeBytes / BYTES_PER_MB).toFixed(2)))
+      : '',
     minAgeDays: rule.minAgeDays ? String(rule.minAgeDays) : '',
     actionType: rule.action.type,
     destDir: rule.action.type === 'moveTo' ? rule.action.destDir : '',
@@ -103,6 +105,25 @@ export function SmartRulesPanel({
   const [formError, setFormError] = useState<string | null>(null);
   const [expandedRuleId, setExpandedRuleId] = useState<string | null>(null);
   const [applying, setApplying] = useState(false);
+  const [confirmRuleId, setConfirmRuleId] = useState<string | null>(null);
+  const [confirmApplyAll, setConfirmApplyAll] = useState(false);
+
+  useEffect(() => {
+    setConfirmRuleId(null);
+    setConfirmApplyAll(false);
+  }, [files, rules]);
+
+  useEffect(() => {
+    if (!confirmRuleId) return;
+    const t = setTimeout(() => setConfirmRuleId(null), 4000);
+    return () => clearTimeout(t);
+  }, [confirmRuleId]);
+
+  useEffect(() => {
+    if (!confirmApplyAll) return;
+    const t = setTimeout(() => setConfirmApplyAll(false), 4000);
+    return () => clearTimeout(t);
+  }, [confirmApplyAll]);
 
   const matchGroups = useMemo(() => evaluateRules(files, rules), [files, rules]);
   const totalMatchedCount = matchGroups.reduce((sum, g) => sum + g.files.length, 0);
@@ -182,6 +203,11 @@ export function SmartRulesPanel({
 
   const applyRuleGroup = async (rule: SortRule, matched: ScannedFile[]) => {
     if (matched.length === 0 || applying) return;
+    if (rule.action.type === 'trash' && confirmRuleId !== rule.id) {
+      setConfirmRuleId(rule.id);
+      return;
+    }
+    setConfirmRuleId(null);
     setApplying(true);
     try {
       const paths = matched.map((f) => f.path);
@@ -197,6 +223,14 @@ export function SmartRulesPanel({
 
   const applyAllRules = async () => {
     if (totalMatchedCount === 0 || applying) return;
+    const hasTrashMatches = matchGroups.some(
+      (g) => g.files.length > 0 && g.rule.action.type === 'trash',
+    );
+    if (hasTrashMatches && !confirmApplyAll) {
+      setConfirmApplyAll(true);
+      return;
+    }
+    setConfirmApplyAll(false);
     setApplying(true);
     try {
       for (const group of matchGroups) {
@@ -219,8 +253,8 @@ export function SmartRulesPanel({
       <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-white/[0.08] bg-[#19191b] px-4 py-3">
         <div>
           <h3 className="text-sm font-medium text-[#ededed]">Smart rules</h3>
-          <p className="text-xs text-[#85858b]">
-            Deterministic local rules — preview matches first, then apply with Undo support
+          <p className="text-xs text-[#94949b]">
+            Deterministic local rules: moves support Undo; trash goes to the Recycle Bin
           </p>
         </div>
 
@@ -243,7 +277,9 @@ export function SmartRulesPanel({
             className="btn-primary flex h-8 items-center gap-1.5 rounded-lg px-3 text-xs font-medium disabled:cursor-not-allowed disabled:opacity-35"
           >
             <Play className="h-3.5 w-3.5" strokeWidth={1.5} />
-            Apply all ({totalMatchedCount})
+            {confirmApplyAll
+              ? `Confirm apply (${totalMatchedCount})`
+              : `Apply all (${totalMatchedCount})`}
           </button>
         </div>
       </div>
@@ -260,6 +296,7 @@ export function SmartRulesPanel({
             </div>
             <button
               type="button"
+              aria-label="Close rule editor"
               onClick={() => setDraft(null)}
               className="rounded p-1 text-[#85858b] hover:bg-[#232325] hover:text-[#ededed]"
             >
@@ -527,7 +564,7 @@ export function SmartRulesPanel({
                       onClick={() => void applyRuleGroup(rule, matched)}
                       className="rounded-md border border-white/[0.08] bg-[#232325] px-2.5 py-1 text-xs font-medium text-[#ededed] transition-colors duration-150 hover:border-white/[0.16] disabled:cursor-not-allowed disabled:opacity-35"
                     >
-                      Apply
+                      {confirmRuleId === rule.id ? 'Confirm trash' : 'Apply'}
                     </button>
                     <button
                       type="button"
@@ -543,7 +580,10 @@ export function SmartRulesPanel({
                     <button
                       type="button"
                       aria-label={`Delete ${rule.name}`}
-                      onClick={() => void onDeleteRule(rule.id)}
+                      onClick={() => {
+                        if (draft?.id === rule.id) setDraft(null);
+                        void onDeleteRule(rule.id);
+                      }}
                       className="rounded-md p-1.5 text-[#85858b] hover:bg-[#e5484d]/15 hover:text-[#e5484d]"
                     >
                       <Trash2 className="h-3.5 w-3.5" strokeWidth={1.5} />

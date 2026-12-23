@@ -48,7 +48,7 @@ export function getRelativeSubfolder(filePath: string, rootPath: string): string
   const normParent = normalizeFolderKey(parent);
   const normRoot = normalizeFolderKey(rootPath);
   if (normParent === normRoot) return null;
-  if (normParent.startsWith(normRoot)) {
+  if (normParent.startsWith(`${normRoot}\\`) || normParent.startsWith(`${normRoot}/`)) {
     const trimmed = parent.slice(rootPath.replace(/[\\/]+$/, '').length).replace(/^[\\/]+/, '');
     return trimmed || null;
   }

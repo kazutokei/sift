@@ -72,8 +72,13 @@ pub struct UndoStack {
     entries: Vec<UndoEntry>,
 }
 
+const MAX_UNDO_ENTRIES: usize = 50;
+
 impl UndoStack {
     pub fn push(&mut self, entry: UndoEntry) {
+        if self.entries.len() >= MAX_UNDO_ENTRIES {
+            self.entries.remove(0);
+        }
         self.entries.push(entry);
     }
 
@@ -131,7 +136,7 @@ fn same_dir(a: &Path, b: &Path) -> bool {
 
 /// If `target` already exists, appends ` (1)`, ` (2)`, ... before the extension.
 pub fn resolve_collision_path(target: &Path) -> PathBuf {
-    if !target.exists() {
+    if fs::symlink_metadata(target).is_err() {
         return target.to_path_buf();
     }
 
@@ -154,12 +159,25 @@ pub fn resolve_collision_path(target: &Path) -> PathBuf {
             Some(p) if !p.as_os_str().is_empty() => p.join(&file_name),
             _ => PathBuf::from(&file_name),
         };
-        if !candidate.exists() {
+        if fs::symlink_metadata(&candidate).is_err() {
             return candidate;
         }
     }
 
     unreachable!("collision resolution loop exhausted usize")
+}
+
+fn friendly_io_error(action: &str, err: &io::Error, path: &Path) -> String {
+    if err.kind() == ErrorKind::PermissionDenied {
+        let is_readonly = fs::symlink_metadata(path)
+            .map(|m| m.permissions().readonly())
+            .unwrap_or(false);
+        if is_readonly {
+            return "This file is read-only and could not be changed".to_string();
+        }
+        return "Blocked by Windows Security or your antivirus".to_string();
+    }
+    format!("Failed to {action}: {err}")
 }
 
 fn is_cross_device_error(err: &io::Error) -> bool {
@@ -217,40 +235,57 @@ pub fn move_file_with_fallback(
         match rename_exclusive(src, dst) {
             Ok(()) => return Ok(()),
             Err(err) if is_cross_device_error(&err) => {}
-            Err(err) => return Err(format!("Failed to move file: {err}")),
+            Err(err) => return Err(friendly_io_error("move file", &err, src)),
         }
     }
 
-    let src_len = fs::metadata(src)
-        .map_err(|e| format!("Failed to read source metadata: {e}"))?
-        .len();
-
-    let mut src_file = fs::File::open(src).map_err(|e| format!("Failed to open source file: {e}"))?;
+    let mut src_file = fs::File::open(src).map_err(|e| friendly_io_error("open source file", &e, src))?;
+    let src_meta = src_file
+        .metadata()
+        .map_err(|e| friendly_io_error("read source metadata", &e, src))?;
+    let src_len = src_meta.len();
+    let src_modified = src_meta.modified().ok();
 
     let mut dst_file = OpenOptions::new()
         .write(true)
         .create_new(true)
         .open(dst)
-        .map_err(|e| format!("Failed to create destination file: {e}"))?;
+        .map_err(|e| friendly_io_error("create destination file", &e, dst))?;
 
     let copy_res = io::copy(&mut src_file, &mut dst_file);
+    let copied_bytes = match copy_res {
+        Ok(n) => n,
+        Err(e) => {
+            drop(dst_file);
+            drop(src_file);
+            let _ = fs::remove_file(dst);
+            return Err(friendly_io_error("copy file", &e, src));
+        }
+    };
+
+    if let Err(e) = dst_file.sync_data() {
+        drop(dst_file);
+        drop(src_file);
+        let _ = fs::remove_file(dst);
+        return Err(friendly_io_error("flush copied file", &e, dst));
+    }
+
+    if let Some(mtime) = src_modified {
+        let _ = dst_file.set_modified(mtime);
+    }
+
     drop(dst_file);
     drop(src_file);
-
-    if let Err(e) = copy_res {
-        let _ = fs::remove_file(dst);
-        return Err(format!("Failed to copy file: {e}"));
-    }
 
     let dst_len = match fs::metadata(dst) {
         Ok(meta) => meta.len(),
         Err(e) => {
             let _ = fs::remove_file(dst);
-            return Err(format!("Failed to verify copied file: {e}"));
+            return Err(friendly_io_error("verify copied file", &e, dst));
         }
     };
 
-    if dst_len != src_len {
+    if copied_bytes != src_len || dst_len != src_len {
         let _ = fs::remove_file(dst);
         return Err(format!(
             "Copy verification failed: expected {src_len} bytes, got {dst_len} bytes"
@@ -259,7 +294,7 @@ pub fn move_file_with_fallback(
 
     if let Err(e) = fs::remove_file(src) {
         let _ = fs::remove_file(dst);
-        return Err(format!("Failed to remove source after copy: {e}"));
+        return Err(friendly_io_error("remove source after copy", &e, src));
     }
     Ok(())
 }
@@ -277,13 +312,29 @@ pub fn move_files_batch(
 
     for src_str in sources {
         let src = Path::new(src_str);
-        if !src.exists() {
-            failed.push(FileOpError {
-                path: src_str.clone(),
-                message: "File not found".to_string(),
-                not_found: true,
-            });
-            continue;
+        match fs::symlink_metadata(src) {
+            Ok(meta) => {
+                if meta.file_type().is_symlink() || !meta.is_file() {
+                    failed.push(FileOpError {
+                        path: src_str.clone(),
+                        message: "Only regular files can be moved (folders and links are skipped).".to_string(),
+                        not_found: false,
+                    });
+                    continue;
+                }
+            }
+            Err(e) => {
+                failed.push(FileOpError {
+                    path: src_str.clone(),
+                    message: if e.kind() == ErrorKind::NotFound {
+                        "File not found".to_string()
+                    } else {
+                        friendly_io_error("read file", &e, src)
+                    },
+                    not_found: e.kind() == ErrorKind::NotFound,
+                });
+                continue;
+            }
         }
 
         if !dest_dir.is_dir() {
@@ -353,6 +404,36 @@ pub fn move_files(
     }
 }
 
+fn is_windows_reserved_name(name: &str) -> bool {
+    let stem = name.split('.').next().unwrap_or(name);
+    let upper = stem.to_ascii_uppercase();
+    matches!(
+        upper.as_str(),
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    )
+}
+
 fn validate_filename(name: &str) -> Result<String, String> {
     let trimmed = name.trim();
     if trimmed.is_empty() {
@@ -360,6 +441,9 @@ fn validate_filename(name: &str) -> Result<String, String> {
     }
     if trimmed == "." || trimmed == ".." {
         return Err("Invalid file name.".to_string());
+    }
+    if trimmed.ends_with('.') {
+        return Err("File name cannot end with a dot.".to_string());
     }
     if trimmed.contains('/') || trimmed.contains('\\') {
         return Err("File name cannot contain path separators (/ or \\).".to_string());
@@ -373,6 +457,9 @@ fn validate_filename(name: &str) -> Result<String, String> {
     if trimmed.chars().any(|c| c.is_control()) {
         return Err("File name contains invalid control characters.".to_string());
     }
+    if is_windows_reserved_name(trimmed) {
+        return Err("That file name is reserved by Windows.".to_string());
+    }
     Ok(trimmed.to_string())
 }
 
@@ -381,8 +468,14 @@ fn validate_filename(name: &str) -> Result<String, String> {
 pub fn rename_file_item(src: &Path, new_name: &str, root_folder: &str) -> Result<UndoItem, String> {
     let trimmed = validate_filename(new_name)?;
 
-    if !src.exists() {
-        return Err("File not found.".to_string());
+    match fs::symlink_metadata(src) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() || !meta.is_file() {
+                return Err("Only regular files can be renamed.".to_string());
+            }
+        }
+        Err(e) if e.kind() == ErrorKind::NotFound => return Err("File not found.".to_string()),
+        Err(e) => return Err(friendly_io_error("read file", &e, src)),
     }
 
     let parent = src
@@ -392,6 +485,9 @@ pub fn rename_file_item(src: &Path, new_name: &str, root_folder: &str) -> Result
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
+    if trimmed == current_name {
+        return Err("File already has that name.".to_string());
+    }
     let trimmed_lower = trimmed.to_lowercase();
 
     let entries = fs::read_dir(parent).map_err(|e| format!("Failed to read folder: {e}"))?;
@@ -406,7 +502,7 @@ pub fn rename_file_item(src: &Path, new_name: &str, root_folder: &str) -> Result
     }
 
     let dst = parent.join(&trimmed);
-    rename_exclusive(src, &dst).map_err(|e| format!("Failed to rename file: {e}"))?;
+    rename_exclusive(src, &dst).map_err(|e| friendly_io_error("rename file", &e, src))?;
 
     Ok(UndoItem {
         original_path: src.to_string_lossy().into_owned(),
@@ -443,6 +539,8 @@ pub fn trash_checked(sources: &[String], empty_folder_skip_junk: Option<bool>) -
     let mut reclaimed_bytes: u64 = 0;
     let mut failed = Vec::new();
 
+    let mut candidates: Vec<(String, u64)> = Vec::new();
+
     for src_str in sources {
         let path = Path::new(src_str);
         let size = match fs::symlink_metadata(path) {
@@ -470,17 +568,46 @@ pub fn trash_checked(sources: &[String], empty_folder_skip_junk: Option<bool>) -
                 continue;
             }
         };
+        candidates.push((src_str.clone(), size));
+    }
 
-        match recycle_on_sta_thread(path) {
-            Ok(()) => {
-                trashed.push(src_str.clone());
-                reclaimed_bytes = reclaimed_bytes.saturating_add(size);
+    if !candidates.is_empty() {
+        // Run all Recycle Bin deletions on a single fresh STA thread for the batch.
+        let batch_outcomes = std::thread::spawn(move || {
+            candidates
+                .into_iter()
+                .map(|(src_str, size)| {
+                    let res = recycle_single_item(Path::new(&src_str));
+                    (src_str, size, res)
+                })
+                .collect::<Vec<_>>()
+        })
+        .join();
+
+        match batch_outcomes {
+            Ok(items) => {
+                for (src_str, size, res) in items {
+                    match res {
+                        Ok(()) => {
+                            trashed.push(src_str);
+                            reclaimed_bytes = reclaimed_bytes.saturating_add(size);
+                        }
+                        Err(err_msg) => {
+                            let not_found = !Path::new(&src_str).exists();
+                            failed.push(FileOpError {
+                                path: src_str,
+                                message: err_msg,
+                                not_found,
+                            });
+                        }
+                    }
+                }
             }
-            Err(err_msg) => {
+            Err(_) => {
                 failed.push(FileOpError {
-                    path: src_str.clone(),
-                    message: err_msg,
-                    not_found: !path.exists(),
+                    path: String::new(),
+                    message: "Recycle Bin worker thread panicked.".to_string(),
+                    not_found: false,
                 });
             }
         }
@@ -491,15 +618,6 @@ pub fn trash_checked(sources: &[String], empty_folder_skip_junk: Option<bool>) -
         reclaimed_bytes,
         failed,
     }
-}
-
-/// Runs Windows Shell Recycle Bin deletion on a fresh STA thread so reused Tokio/Tauri
-/// worker threads can never contaminate COM apartment state.
-fn recycle_on_sta_thread(path: &Path) -> Result<(), String> {
-    let owned = path.to_path_buf();
-    std::thread::spawn(move || recycle_single_item(&owned))
-        .join()
-        .map_err(|_| "Recycle Bin worker thread panicked.".to_string())?
 }
 
 fn recycle_single_item(path: &Path) -> Result<(), String> {
@@ -516,14 +634,10 @@ fn recycle_single_item(path: &Path) -> Result<(), String> {
                 match sh_recycle_file(path) {
                     Ok(()) => return Ok(()),
                     Err(fallback_err) => {
-                        // Non-destructive check: can this process even open the file for write/delete?
                         if !path.is_dir() {
                             if let Err(open_err) = fs::OpenOptions::new().write(true).open(path) {
                                 if open_err.kind() == ErrorKind::PermissionDenied {
-                                    return Err(
-                                        "Blocked by Windows Security or your antivirus"
-                                            .to_string(),
-                                    );
+                                    return Err(friendly_io_error("recycle file", &open_err, path));
                                 }
                             }
                         }
@@ -568,9 +682,21 @@ fn sh_recycle_file(path: &Path) -> Result<(), String> {
     const FOF_NOCONFIRMATION: u16 = 0x0010;
     const FOF_ALLOWUNDO: u16 = 0x0040;
     const FOF_NOERRORUI: u16 = 0x0400;
+    const FOF_WANTNUKEWARNING: u16 = 0x4000;
+
+    if !path.is_absolute() {
+        return Err("Refusing to recycle a relative path.".to_string());
+    }
 
     let display = path.to_string_lossy();
     let clean = display.strip_prefix(r"\\?\").unwrap_or(&display);
+    if clean.starts_with(r"\\") {
+        return Err("Recycle Bin is not supported for network paths.".to_string());
+    }
+    if clean.len() >= 259 {
+        return Err("Path is too long for safe Recycle Bin fallback.".to_string());
+    }
+
     let mut wide: Vec<u16> = std::ffi::OsStr::new(clean).encode_wide().collect();
     wide.push(0);
     wide.push(0); // double-NUL terminated list required by SHFileOperationW
@@ -580,7 +706,7 @@ fn sh_recycle_file(path: &Path) -> Result<(), String> {
         w_func: FO_DELETE,
         p_from: wide.as_ptr(),
         p_to: ptr::null(),
-        f_flags: FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT | FOF_NOERRORUI,
+        f_flags: FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT | FOF_NOERRORUI | FOF_WANTNUKEWARNING,
         f_any_operations_aborted: 0,
         h_name_mappings: ptr::null_mut(),
         lpsz_progress_title: ptr::null(),
@@ -628,7 +754,11 @@ pub fn test_folder_access(folder: &Path) -> AccessCheckResult {
         };
     }
 
-    let probe_name = format!(".sift-access-check-{}.png", std::process::id());
+    let ts = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let probe_name = format!(".sift-access-check-{}-{ts}.png", std::process::id());
     let probe_path = folder.join(probe_name);
 
     if let Err(err) = fs::write(&probe_path, b"sift") {
@@ -774,75 +904,6 @@ pub fn undo_last(undo: &mut UndoStack) -> Result<UndoOutcome, String> {
     })
 }
 
-/// Opens `path` with the OS default application.
-pub fn open_file(path: &Path) -> Result<(), String> {
-    if !path.exists() {
-        return Err("File not found.".to_string());
-    }
-
-    #[cfg(windows)]
-    {
-        Command::new("explorer.exe")
-            .arg(path)
-            .spawn()
-            .map_err(|e| format!("Failed to open file: {e}"))?;
-        Ok(())
-    }
-    #[cfg(target_os = "macos")]
-    {
-        Command::new("open")
-            .arg(path)
-            .spawn()
-            .map_err(|e| format!("Failed to open file: {e}"))?;
-        Ok(())
-    }
-    #[cfg(all(not(windows), not(target_os = "macos")))]
-    {
-        Command::new("xdg-open")
-            .arg(path)
-            .spawn()
-            .map_err(|e| format!("Failed to open file: {e}"))?;
-        Ok(())
-    }
-}
-
-/// Reveals `path` selected in the OS file manager.
-pub fn reveal_in_explorer(path: &Path) -> Result<(), String> {
-    if !path.exists() {
-        return Err("File not found.".to_string());
-    }
-
-    #[cfg(windows)]
-    {
-        let raw = path.to_string_lossy();
-        let clean_path = raw.strip_prefix(r"\\?\").unwrap_or(&raw);
-        Command::new("explorer.exe")
-            .arg("/select,")
-            .arg(clean_path)
-            .spawn()
-            .map_err(|e| format!("Failed to reveal file in Explorer: {e}"))?;
-        Ok(())
-    }
-    #[cfg(target_os = "macos")]
-    {
-        Command::new("open")
-            .args(["-R"])
-            .arg(path)
-            .spawn()
-            .map_err(|e| format!("Failed to reveal file in Finder: {e}"))?;
-        Ok(())
-    }
-    #[cfg(all(not(windows), not(target_os = "macos")))]
-    {
-        let target = path.parent().unwrap_or(path);
-        Command::new("xdg-open")
-            .arg(target)
-            .spawn()
-            .map_err(|e| format!("Failed to reveal file: {e}"))?;
-        Ok(())
-    }
-}
-
 /// Opens the OS Recycle Bin.
 pub fn open_recycle_bin() -> Result<(), String> {
     #[cfg(windows)]
@@ -918,7 +979,7 @@ mod tests {
         let mut undo = UndoStack::default();
         let src_str = file.to_string_lossy().into_owned();
         let root_str = dir.path().to_string_lossy().into_owned();
-        let result = move_files(&[src_str.clone()], dir.path(), &root_str, &mut undo);
+        let result = move_files(std::slice::from_ref(&src_str), dir.path(), &root_str, &mut undo);
 
         assert!(result.succeeded.is_empty());
         assert!(result.failed.is_empty());
@@ -1070,14 +1131,14 @@ mod tests {
         let root = dir.path().to_string_lossy().into_owned();
 
         let mut undo = UndoStack::default();
-        let move_res = move_files(&[missing_str.clone()], dst_dir.path(), &root, &mut undo);
+        let move_res = move_files(std::slice::from_ref(&missing_str), dst_dir.path(), &root, &mut undo);
         assert!(move_res.succeeded.is_empty());
         assert_eq!(move_res.failed.len(), 1);
         assert!(move_res.failed[0].not_found);
         assert_eq!(move_res.failed[0].path, missing_str);
         assert_eq!(undo.status().count, 0);
 
-        let trash_res = trash_files(&[missing_str.clone()]);
+        let trash_res = trash_files(std::slice::from_ref(&missing_str));
         assert!(trash_res.trashed.is_empty());
         assert_eq!(trash_res.reclaimed_bytes, 0);
         assert_eq!(trash_res.failed.len(), 1);
@@ -1093,5 +1154,34 @@ mod tests {
         assert!(!res.ok);
         assert!(!res.blocked_by_security);
         assert!(res.message.contains("does not exist"));
+    }
+
+    #[test]
+    fn validate_filename_rejects_trailing_dot_and_reserved_names() {
+        assert!(validate_filename("report.").is_err());
+        assert!(validate_filename("CON").is_err());
+        assert!(validate_filename("nul.txt").is_err());
+        assert!(validate_filename("com1.log").is_err());
+        assert!(validate_filename("valid.txt").is_ok());
+    }
+
+    #[test]
+    fn move_and_rename_reject_directories() {
+        let dir = TempDir::new().unwrap();
+        let sub = dir.path().join("subfolder");
+        let dst = dir.path().join("dest");
+        fs::create_dir(&sub).unwrap();
+        fs::create_dir(&dst).unwrap();
+        let root = dir.path().to_string_lossy().into_owned();
+        let mut undo = UndoStack::default();
+
+        let move_res = move_files(&[sub.to_string_lossy().into_owned()], &dst, &root, &mut undo);
+        assert!(move_res.succeeded.is_empty());
+        assert_eq!(move_res.failed.len(), 1);
+        assert!(sub.exists());
+
+        let rename_res = rename_file(&sub, "renamed", &root, &mut undo);
+        assert!(rename_res.is_err());
+        assert!(sub.exists());
     }
 }

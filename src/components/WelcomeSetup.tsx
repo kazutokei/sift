@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowLeft,
@@ -44,6 +44,13 @@ export function WelcomeSetup({
   const [testing, setTesting] = useState(false);
   const [checkResult, setCheckResult] = useState<AccessCheckResult | null>(null);
   const [copied, setCopied] = useState(false);
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) clearTimeout(copyTimerRef.current);
+    };
+  }, []);
 
   useEffect(() => {
     if (!testFolder) {
@@ -78,7 +85,8 @@ export function WelcomeSetup({
     try {
       await navigator.clipboard.writeText(checkResult.exePath);
       setCopied(true);
-      setTimeout(() => setCopied(false), 1800);
+      if (copyTimerRef.current !== null) clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = setTimeout(() => setCopied(false), 1800);
     } catch {
       // Clipboard may be unavailable in restricted contexts.
     }

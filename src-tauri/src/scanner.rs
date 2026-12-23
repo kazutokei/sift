@@ -143,15 +143,15 @@ pub fn summarize_scan(files: &[ScannedFile]) -> (Vec<BucketSummary>, u64, u64, u
             FileCategory::Other => 4,
         };
         counts[idx] += 1;
-        totals[idx] += file.size_bytes;
+        totals[idx] = totals[idx].saturating_add(file.size_bytes);
 
         if file.is_large {
             large_count += 1;
-            large_bytes += file.size_bytes;
+            large_bytes = large_bytes.saturating_add(file.size_bytes);
         }
         if file.is_stale {
             stale_count += 1;
-            stale_bytes += file.size_bytes;
+            stale_bytes = stale_bytes.saturating_add(file.size_bytes);
         }
     }
 
@@ -174,82 +174,179 @@ pub fn summarize_buckets(files: &[ScannedFile]) -> (Vec<BucketSummary>, u64, u64
     (summaries, large_count, large_bytes)
 }
 
-pub fn still_empty(path: &Path, skip_system_junk: bool) -> bool {
-    check_dir_empty(path, skip_system_junk, &AtomicBool::new(false), &mut Vec::new())
-        .unwrap_or(false)
+const MAX_EMPTY_CHECK_DEPTH: usize = 64;
+
+fn should_skip_empty_check_dir(name: &str) -> bool {
+    name.eq_ignore_ascii_case(".git")
+        || name.eq_ignore_ascii_case(".hg")
+        || name.eq_ignore_ascii_case(".svn")
+        || name.eq_ignore_ascii_case("node_modules")
 }
 
-fn check_dir_empty(
-    dir: &Path,
+/// Fast iterative early-return check used before trashing an empty folder.
+pub fn still_empty(path: &Path, skip_system_junk: bool) -> bool {
+    let mut stack = vec![(path.to_path_buf(), 0usize)];
+    while let Some((dir, depth)) = stack.pop() {
+        if depth > MAX_EMPTY_CHECK_DEPTH {
+            return false;
+        }
+        let entries = match std::fs::read_dir(&dir) {
+            Ok(e) => e,
+            Err(_) => return false,
+        };
+        for entry_res in entries {
+            let entry = match entry_res {
+                Ok(e) => e,
+                Err(_) => return false,
+            };
+            let file_type = match entry.file_type() {
+                Ok(ft) => ft,
+                Err(_) => return false,
+            };
+            if file_type.is_symlink() {
+                return false;
+            }
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if file_type.is_dir() {
+                if should_skip_empty_check_dir(&name) {
+                    return false;
+                }
+                stack.push((entry.path(), depth + 1));
+            } else if !(skip_system_junk && is_system_junk(&name)) {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+/// Iterative post-order traversal that collects top-most empty folders without risking stack overflow.
+fn check_dir_empty_iter(
+    root_dir: &Path,
     skip_system_junk: bool,
     cancel: &AtomicBool,
     out_empty_roots: &mut Vec<EmptyFolder>,
 ) -> Result<bool, String> {
-    if cancel.load(Ordering::Relaxed) {
-        return Err("cancelled".to_string());
+    struct Frame {
+        path: std::path::PathBuf,
+        name: String,
+        depth: usize,
+        expanded: bool,
+        has_non_empty: bool,
+        children: Vec<std::path::PathBuf>,
+        child_empties: Vec<EmptyFolder>,
     }
 
-    let entries = match std::fs::read_dir(dir) {
-        Ok(e) => e,
-        Err(_) => return Ok(false),
-    };
+    let mut frames: Vec<Frame> = vec![Frame {
+        path: root_dir.to_path_buf(),
+        name: root_dir
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default(),
+        depth: 0,
+        expanded: false,
+        has_non_empty: false,
+        children: Vec::new(),
+        child_empties: Vec::new(),
+    }];
 
-    let mut has_non_empty_item = false;
-    let mut child_empty_folders = Vec::new();
-
-    for entry_res in entries {
+    while let Some(frame) = frames.last_mut() {
         if cancel.load(Ordering::Relaxed) {
             return Err("cancelled".to_string());
         }
-        let entry = match entry_res {
-            Ok(e) => e,
-            Err(_) => {
-                has_non_empty_item = true;
-                continue;
+
+        if !frame.expanded {
+            frame.expanded = true;
+            if frame.depth > MAX_EMPTY_CHECK_DEPTH {
+                frame.has_non_empty = true;
+            } else {
+                match std::fs::read_dir(&frame.path) {
+                    Ok(entries) => {
+                        for entry_res in entries {
+                            if cancel.load(Ordering::Relaxed) {
+                                return Err("cancelled".to_string());
+                            }
+                            let entry = match entry_res {
+                                Ok(e) => e,
+                                Err(_) => {
+                                    frame.has_non_empty = true;
+                                    continue;
+                                }
+                            };
+                            let file_type = match entry.file_type() {
+                                Ok(ft) => ft,
+                                Err(_) => {
+                                    frame.has_non_empty = true;
+                                    continue;
+                                }
+                            };
+                            if file_type.is_symlink() {
+                                frame.has_non_empty = true;
+                                continue;
+                            }
+                            let name = entry.file_name().to_string_lossy().into_owned();
+                            if file_type.is_dir() {
+                                if should_skip_empty_check_dir(&name) {
+                                    frame.has_non_empty = true;
+                                } else {
+                                    frame.children.push(entry.path());
+                                }
+                            } else if !(skip_system_junk && is_system_junk(&name)) {
+                                frame.has_non_empty = true;
+                            }
+                        }
+                    }
+                    Err(_) => {
+                        frame.has_non_empty = true;
+                    }
+                }
             }
-        };
-        let file_type = match entry.file_type() {
-            Ok(ft) => ft,
-            Err(_) => {
-                has_non_empty_item = true;
-                continue;
-            }
-        };
-        if file_type.is_symlink() {
-            has_non_empty_item = true;
+        }
+
+        if let Some(child_path) = frame.children.pop() {
+            let child_name = child_path
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            let next_depth = frame.depth + 1;
+            frames.push(Frame {
+                path: child_path,
+                name: child_name,
+                depth: next_depth,
+                expanded: false,
+                has_non_empty: false,
+                children: Vec::new(),
+                child_empties: Vec::new(),
+            });
             continue;
         }
-        if file_type.is_dir() {
-            let sub_path = entry.path();
-            let sub_empty = check_dir_empty(&sub_path, skip_system_junk, cancel, &mut child_empty_folders)?;
-            if sub_empty {
-                let modified_ms = entry
-                    .metadata()
+
+        let finished = frames.pop().unwrap();
+        let is_empty = !finished.has_non_empty;
+
+        if let Some(parent) = frames.last_mut() {
+            if is_empty {
+                let modified_ms = std::fs::metadata(&finished.path)
                     .map(|m| system_time_to_ms(m.modified()))
                     .unwrap_or(0);
-                child_empty_folders.push(EmptyFolder {
-                    path: sub_path.to_string_lossy().into_owned(),
-                    name: entry.file_name().to_string_lossy().into_owned(),
+                parent.child_empties.push(EmptyFolder {
+                    path: finished.path.to_string_lossy().into_owned(),
+                    name: finished.name,
                     modified_ms,
                 });
             } else {
-                has_non_empty_item = true;
+                parent.has_non_empty = true;
+                parent.child_empties.extend(finished.child_empties);
             }
         } else {
-            let name = entry.file_name().to_string_lossy().into_owned();
-            if !(skip_system_junk && is_system_junk(&name)) {
-                has_non_empty_item = true;
+            if !is_empty {
+                out_empty_roots.extend(finished.child_empties);
             }
+            return Ok(is_empty);
         }
     }
 
-    if !has_non_empty_item {
-        // Parent itself is empty; drop nested empty child folders so only top-most empty folder is reported.
-        Ok(true)
-    } else {
-        out_empty_roots.extend(child_empty_folders);
-        Ok(false)
-    }
+    Ok(false)
 }
 
 pub fn find_empty_folders(
@@ -285,10 +382,14 @@ pub fn find_empty_folders(
         if !file_type.is_dir() || file_type.is_symlink() {
             continue;
         }
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if should_skip_empty_check_dir(&name) {
+            continue;
+        }
 
         let sub_path = entry.path();
         let mut nested_empty = Vec::new();
-        let is_empty = check_dir_empty(&sub_path, skip_system_junk, cancel, &mut nested_empty)?;
+        let is_empty = check_dir_empty_iter(&sub_path, skip_system_junk, cancel, &mut nested_empty)?;
         if is_empty {
             let modified_ms = entry
                 .metadata()
@@ -296,7 +397,7 @@ pub fn find_empty_folders(
                 .unwrap_or(0);
             result.push(EmptyFolder {
                 path: sub_path.to_string_lossy().into_owned(),
-                name: entry.file_name().to_string_lossy().into_owned(),
+                name,
                 modified_ms,
             });
         } else {
