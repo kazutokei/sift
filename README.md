@@ -106,3 +106,7 @@ Find the installers under `src-tauri/target/release/bundle/msi/` and `src-tauri/
 Run **Windows release** manually in GitHub Actions for a test build. Download the `sift-windows-x64` artifact to inspect both installers and their checksums. Manual runs never publish.
 
 To publish, align the versions in `package.json`, `src-tauri/Cargo.toml` and `src-tauri/tauri.conf.json`, refresh both lockfiles and push a matching tag such as `v0.1.0`. The [workflow](.github/workflows/release.yml) runs both test suites, builds the installers and verifies the checksums before creating a public GitHub Release.
+
+## License
+
+Sift is released under the [MIT License](LICENSE).

@@ -4,6 +4,7 @@ version = "0.1.2"
 description = "Sift - local file triage desktop app"
 authors = ["Sift"]
 edition = "2021"
+license = "MIT"
 
 [lib]
 name = "sift_lib"
