@@ -49,7 +49,9 @@ Preview files directly inside Sift before deciding to keep, move, rename, or rec
 - **Undo** works across folders during the session. To restore recycled items, click **Recycled** in the toolbar and choose **Open Recycle Bin**. The byte count measures files sent there. Disk space may still be occupied.
 - The same menu holds the latest 50 notifications until you close Sift. Keep marks are specific to the folder.
 - Moves into an existing folder flatten subfolders. Name collisions get a suffix such as `report (1).pdf`. Renames reject conflicting names.
-- **Empty folders** checks nested directories even when file scanning is top-level. With **Skip OS junk** on, folders containing only `desktop.ini`, `Thumbs.db` or `.DS_Store` also qualify.
+- **Empty folders** checks nested directories even when file scanning is top-level (skipping `.git`, `.hg`, `.svn`, and `node_modules`). With **Skip OS junk** on, folders containing only `desktop.ini`, `Thumbs.db` or `.DS_Store` also qualify.
+- File operations and previews are restricted to folders you explicitly open or pin, and **Open** blocks launching executable or script files (`.exe`, `.msi`, `.bat`, `.ps1`, etc.) directly — use **Explorer** instead.
+- Multi-item bulk trash (Quick Sweep, Empty folders, and Smart rules) requires a two-click confirmation, and duplicate hashing skips OneDrive cloud-only placeholders so it won't trigger unwanted downloads.
 - Sift saves settings, pins, rules and recent paths in `%APPDATA%\com.sift.app\config.json`. **Settings → Clear recent folders** removes saved recents. Quick picks and pins remain available.
 
 ## Install on Windows x64
@@ -79,7 +81,7 @@ Close any program that currently has the file open (such as a PDF viewer, Word, 
 
 ## Build from source
 
-Use Windows with Git, Node.js 22.x (tested with 22.23.5), npm, stable Rust with the MSVC toolchain, Visual Studio 2022 Build Tools with Desktop development with C++, the Windows SDK and WebView2 Runtime.
+Use Windows with Git, Node.js 22.x (tested with 22.23.5), npm, Rust `1.97.0` with the MSVC toolchain (pinned in `rust-toolchain.toml`), Visual Studio 2022 Build Tools with Desktop development with C++, the Windows SDK and WebView2 Runtime.
 
 ```powershell
 git clone https://github.com/kazutokei/sift.git
@@ -94,7 +96,7 @@ Close the development window before running Rust checks or packaging to release 
 npm test
 npm run build
 cargo test --locked --manifest-path src-tauri/Cargo.toml
-npm run tauri build -- --bundles msi,nsis
+npm run tauri build -- --bundles msi,nsis -- --locked
 ```
 
 Find the installers under `src-tauri/target/release/bundle/msi/` and `src-tauri/target/release/bundle/nsis/`.
