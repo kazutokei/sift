@@ -74,7 +74,7 @@ jobs:
           set -euo pipefail
           cd release
           sha256sum --check SHA256SUMS.txt
-          mapfile -t verified_files < <(awk '{print $2}' SHA256SUMS.txt)
+          mapfile -t verified_files < <(tr -d '\r' < SHA256SUMS.txt | awk '{print $2}')
           extra_args=()
           if [[ "$GITHUB_REF_NAME" == *-* ]]; then
             extra_args+=(--prerelease)
